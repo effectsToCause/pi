@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { shouldCompact } from "../src/core/compaction/compaction.ts";
 import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 
 const model = { provider: "provider", id: "family/model" };
@@ -112,7 +113,7 @@ describe("compaction model overrides", () => {
 		expect(manager.getCompactionSettings(model)).toEqual({ ...defaults, enabled: false, reserveTokens: 400000 });
 	});
 
-	describe.each(["reserveTokens", "keepRecentTokens"] as const)("model override %s", (field) => {
+	describe.each(["reserveTokens", "keepRecentTokens", "maxContextTokens"] as const)("model override %s", (field) => {
 		it.each([null, -1, 1.5, "400000", true, {}, [], Number.MAX_SAFE_INTEGER + 1])(
 			"reports invalid token values: %j",
 			(value) => {
@@ -140,32 +141,37 @@ describe("compaction model overrides", () => {
 		});
 	});
 
-	describe.each(["reserveTokens", "keepRecentTokens"] as const)("ordinary compaction.%s", (field) => {
-		it.each([null, -1, 1.5, "400000", true, {}, [], Number.MAX_SAFE_INTEGER + 1])(
-			"reports invalid values even when a valid model override exists: %j",
-			(value) => {
-				const storage = new InMemorySettingsStorage();
-				storage.withLock("global", () =>
-					JSON.stringify({
-						compaction: {
-							[field]: value,
-							modelOverrides: { [modelKey]: { [field]: 4096 } },
-						},
-					}),
-				);
-				const manager = SettingsManager.fromStorage(storage);
-				const error = `Invalid compaction.${field} setting: ${String(value)}. Expected a non-negative safe integer.`;
-				expect(() => manager.getCompactionSettings()).toThrow(error);
-				expect(() => manager.getCompactionSettings(model)).toThrow(error);
-			},
-		);
+	describe.each(["reserveTokens", "keepRecentTokens", "maxContextTokens"] as const)(
+		"ordinary compaction.%s",
+		(field) => {
+			it.each([null, -1, 1.5, "400000", true, {}, [], Number.MAX_SAFE_INTEGER + 1])(
+				"reports invalid values even when a valid model override exists: %j",
+				(value) => {
+					const storage = new InMemorySettingsStorage();
+					storage.withLock("global", () =>
+						JSON.stringify({
+							compaction: {
+								[field]: value,
+								modelOverrides: { [modelKey]: { [field]: 4096 } },
+							},
+						}),
+					);
+					const manager = SettingsManager.fromStorage(storage);
+					const error = `Invalid compaction.${field} setting: ${String(value)}. Expected a non-negative safe integer.`;
+					expect(() => manager.getCompactionSettings()).toThrow(error);
+					expect(() => manager.getCompactionSettings(model)).toThrow(error);
+				},
+			);
 
-		it.each([Number.NaN, Infinity, -Infinity])("reports non-finite runtime values: %s", (value) => {
-			const manager = SettingsManager.inMemory();
-			manager.applyOverrides({ compaction: { [field]: value } });
-			expect(() => manager.getCompactionSettings()).toThrow(`Invalid compaction.${field} setting: ${String(value)}`);
-		});
-	});
+			it.each([Number.NaN, Infinity, -Infinity])("reports non-finite runtime values: %s", (value) => {
+				const manager = SettingsManager.inMemory();
+				manager.applyOverrides({ compaction: { [field]: value } });
+				expect(() => manager.getCompactionSettings()).toThrow(
+					`Invalid compaction.${field} setting: ${String(value)}`,
+				);
+			});
+		},
+	);
 
 	it.each([null, false, 42, "invalid", []])("reports malformed model entries: %j", (entry) => {
 		const storage = new InMemorySettingsStorage();
@@ -188,5 +194,34 @@ describe("compaction model overrides", () => {
 			},
 		});
 		expect(manager.getCompactionSettings(model)).toEqual({ enabled: true, reserveTokens: 0, keepRecentTokens: 0 });
+	});
+
+	it("resolves maxContextTokens globally and per model and bounds shouldCompact cleanly", () => {
+		const manager = SettingsManager.inMemory({
+			compaction: {
+				reserveTokens: 24000,
+				maxContextTokens: 200000,
+				modelOverrides: { [modelKey]: { maxContextTokens: 300000 } },
+			},
+		});
+		expect(manager.getCompactionMaxContextTokens()).toBe(200000);
+		expect(manager.getCompactionMaxContextTokens(model)).toBe(300000);
+		const globalSettings = manager.getCompactionSettings();
+		const modelSettings = manager.getCompactionSettings(model);
+
+		// Large 1M context window: capped at maxContextTokens (200k global / 300k model override)
+		expect(shouldCompact(200000, 1048576, globalSettings)).toBe(false);
+		expect(shouldCompact(200001, 1048576, globalSettings)).toBe(true);
+		expect(shouldCompact(250000, 1048576, modelSettings)).toBe(false);
+		expect(shouldCompact(300001, 1048576, modelSettings)).toBe(true);
+
+		// Smaller 128k window: contextWindow - reserveTokens (104k) still triggers before maxContextTokens
+		expect(shouldCompact(104000, 128000, globalSettings)).toBe(false);
+		expect(shouldCompact(104001, 128000, globalSettings)).toBe(true);
+
+		// 0 disables the cap
+		const disabledCap = { ...globalSettings, maxContextTokens: 0 };
+		expect(shouldCompact(500000, 1048576, disabledCap)).toBe(false);
+		expect(shouldCompact(1024577, 1048576, disabledCap)).toBe(true);
 	});
 });

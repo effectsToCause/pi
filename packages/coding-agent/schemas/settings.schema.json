@@ -125,6 +125,12 @@
           "maximum": 9007199254740991,
           "default": 20000
         },
+        "maxContextTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Optional hard context token cap at which automatic compaction starts (capped by contextWindow - reserveTokens). 0 disables."
+        },
         "modelOverrides": {
           "type": "object",
           "patternProperties": {
@@ -137,6 +143,11 @@
                   "maximum": 9007199254740991
                 },
                 "keepRecentTokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "maxContextTokens": {
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991

@@ -55,7 +55,10 @@ export type {
 /** Cache-warming profile. "idle" also warms between agent runs. */
 export const CACHE_WARMING_MODES = ["off", "streaming", "idle"] as const satisfies readonly CacheWarmingMode[];
 
-const DEFAULT_COMPACTION_TOKEN_SETTINGS: Required<CompactionModelOverride> = {
+const DEFAULT_COMPACTION_TOKEN_SETTINGS: {
+	reserveTokens: number;
+	keepRecentTokens: number;
+} = {
 	reserveTokens: SETTINGS_DEFAULTS.compaction.reserveTokens,
 	keepRecentTokens: SETTINGS_DEFAULTS.compaction.keepRecentTokens,
 };
@@ -859,10 +862,10 @@ export class SettingsManager {
 		this.save();
 	}
 
-	private getCompactionTokenSetting(
+	private getOptionalCompactionTokenSetting(
 		field: keyof CompactionModelOverride,
 		model?: Pick<Model<string>, "provider" | "id">,
-	): number {
+	): number | undefined {
 		const compaction = this.settings.compaction;
 		const ordinary = compaction?.[field];
 		if (ordinary !== undefined && (typeof ordinary !== "number" || !Number.isSafeInteger(ordinary) || ordinary < 0)) {
@@ -884,7 +887,14 @@ export class SettingsManager {
 				`Invalid compaction.modelOverrides["${modelKey}"].${field} setting: ${String(override)}. Expected a non-negative safe integer.`,
 			);
 		}
-		return override ?? ordinary ?? DEFAULT_COMPACTION_TOKEN_SETTINGS[field];
+		return override ?? ordinary;
+	}
+
+	private getCompactionTokenSetting(
+		field: keyof typeof DEFAULT_COMPACTION_TOKEN_SETTINGS,
+		model?: Pick<Model<string>, "provider" | "id">,
+	): number {
+		return this.getOptionalCompactionTokenSetting(field, model) ?? DEFAULT_COMPACTION_TOKEN_SETTINGS[field];
 	}
 
 	getCompactionReserveTokens(model?: Pick<Model<string>, "provider" | "id">): number {
@@ -895,16 +905,23 @@ export class SettingsManager {
 		return this.getCompactionTokenSetting("keepRecentTokens", model);
 	}
 
+	getCompactionMaxContextTokens(model?: Pick<Model<string>, "provider" | "id">): number | undefined {
+		return this.getOptionalCompactionTokenSetting("maxContextTokens", model);
+	}
+
 	/** Resolve each token setting through model override, ordinary setting, then built-in default. */
 	getCompactionSettings(model?: Pick<Model<string>, "provider" | "id">): {
 		enabled: boolean;
 		reserveTokens: number;
 		keepRecentTokens: number;
+		maxContextTokens?: number;
 	} {
+		const maxContextTokens = this.getCompactionMaxContextTokens(model);
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
+			...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
 		};
 	}
 
