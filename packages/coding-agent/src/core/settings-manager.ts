@@ -12,7 +12,6 @@ import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dis
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
 	CacheWarmingMode,
-	CompactionModelOverride,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
 	MermaidRenderingMode,
@@ -863,7 +862,7 @@ export class SettingsManager {
 	}
 
 	private getOptionalCompactionTokenSetting(
-		field: keyof CompactionModelOverride,
+		field: "reserveTokens" | "keepRecentTokens" | "maxContextTokens",
 		model?: Pick<Model<string>, "provider" | "id">,
 	): number | undefined {
 		const compaction = this.settings.compaction;
@@ -909,19 +908,48 @@ export class SettingsManager {
 		return this.getOptionalCompactionTokenSetting("maxContextTokens", model);
 	}
 
+	getCompactionThinkingLevel(model?: Pick<Model<string>, "provider" | "id">): ThinkingLevel | undefined {
+		const validLevels = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		const compaction = this.settings.compaction;
+		const ordinary = compaction?.thinkingLevel;
+		if (ordinary !== undefined && (typeof ordinary !== "string" || !validLevels.has(ordinary))) {
+			throw new Error(
+				`Invalid compaction.thinkingLevel setting: ${String(ordinary)}. Expected one of: off, minimal, low, medium, high, xhigh, max.`,
+			);
+		}
+
+		const modelKey = model ? `${model.provider}/${model.id}` : undefined;
+		const entry = modelKey !== undefined ? compaction?.modelOverrides?.[modelKey] : undefined;
+		if (entry !== undefined && !isMergeableObject(entry)) {
+			throw new Error(
+				`Invalid compaction.modelOverrides["${modelKey}"] setting: ${String(entry)}. Expected an object.`,
+			);
+		}
+		const override = entry?.thinkingLevel;
+		if (override !== undefined && (typeof override !== "string" || !validLevels.has(override))) {
+			throw new Error(
+				`Invalid compaction.modelOverrides["${modelKey}"].thinkingLevel setting: ${String(override)}. Expected one of: off, minimal, low, medium, high, xhigh, max.`,
+			);
+		}
+		return (override ?? ordinary) as ThinkingLevel | undefined;
+	}
+
 	/** Resolve each token setting through model override, ordinary setting, then built-in default. */
 	getCompactionSettings(model?: Pick<Model<string>, "provider" | "id">): {
 		enabled: boolean;
 		reserveTokens: number;
 		keepRecentTokens: number;
 		maxContextTokens?: number;
+		thinkingLevel?: ThinkingLevel;
 	} {
 		const maxContextTokens = this.getCompactionMaxContextTokens(model);
+		const thinkingLevel = this.getCompactionThinkingLevel(model);
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
 			...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
+			...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
 		};
 	}
 

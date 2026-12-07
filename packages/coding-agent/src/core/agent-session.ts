@@ -76,6 +76,7 @@ import {
 	estimateProjectedContextTokens,
 	estimateTokens,
 	generateBranchSummary,
+	getCompactionThreshold,
 	prepareCompaction,
 	shouldCompact,
 } from "./compaction/index.ts";
@@ -856,7 +857,7 @@ export class AgentSession {
 		return shouldCompact(
 			estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens,
 			model.contextWindow,
-			this.settingsManager.getCompactionSettings(this.model),
+			this.settingsManager.getCompactionSettings(model),
 		);
 	}
 
@@ -2948,6 +2949,10 @@ export class AgentSession {
 	): Promise<CompactionResult> {
 		// Resolve the request only when Pi summarizes itself: routing may call models or fail.
 		const request = await this._getSummarizationRequestAuth(model, signal);
+		const thinkingLevel =
+			this.settingsManager.getCompactionThinkingLevel(request.model) ??
+			this.settingsManager.getCompactionThinkingLevel(model) ??
+			request.thinkingLevel;
 		return compact(
 			preparation,
 			request.model,
@@ -2955,7 +2960,7 @@ export class AgentSession {
 			request.headers,
 			customInstructions,
 			signal,
-			request.thinkingLevel,
+			thinkingLevel,
 			this.agent.streamFunction,
 			request.env,
 			this.settingsManager.getRetrySettings(),
@@ -4466,6 +4471,16 @@ export class AgentSession {
 		const branch = this.sessionManager.getBranch();
 		const latestCompaction = getLatestCompactionEntry(branch);
 
+		const compactionSettings = this.settingsManager.getCompactionSettings(model);
+		const rawThreshold =
+			compactionSettings.enabled &&
+			compactionSettings.maxContextTokens !== undefined &&
+			compactionSettings.maxContextTokens > 0
+				? getCompactionThreshold(contextWindow, compactionSettings)
+				: undefined;
+		const compactionThreshold =
+			rawThreshold !== undefined && rawThreshold > 0 && rawThreshold < contextWindow ? rawThreshold : undefined;
+
 		if (latestCompaction) {
 			const projectedAssistants = new Set(
 				projection.entries.flatMap((entry) =>
@@ -4484,7 +4499,14 @@ export class AgentSession {
 			const hasPostCompactionUsage = branch
 				.slice(compactionIndex + 1)
 				.some((entry) => projectedAssistants.has(entry.id));
-			if (!hasPostCompactionUsage) return { tokens: null, contextWindow, percent: null };
+			if (!hasPostCompactionUsage) {
+				return {
+					tokens: null,
+					contextWindow,
+					percent: null,
+					...(compactionThreshold !== undefined ? { compactionThreshold, compactionPercent: null } : {}),
+				};
+			}
 		}
 
 		const estimate = estimateProjectedContextTokens(projection, branch);
@@ -4494,6 +4516,9 @@ export class AgentSession {
 			tokens: estimate.tokens,
 			contextWindow,
 			percent,
+			...(compactionThreshold !== undefined
+				? { compactionThreshold, compactionPercent: (estimate.tokens / compactionThreshold) * 100 }
+				: {}),
 		};
 	}
 

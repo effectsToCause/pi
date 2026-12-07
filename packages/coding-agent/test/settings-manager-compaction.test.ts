@@ -224,4 +224,29 @@ describe("compaction model overrides", () => {
 		expect(shouldCompact(500000, 1048576, disabledCap)).toBe(false);
 		expect(shouldCompact(1024577, 1048576, disabledCap)).toBe(true);
 	});
+
+	it("resolves compaction.thinkingLevel globally and per model and validates values", () => {
+		const manager = SettingsManager.inMemory({
+			compaction: {
+				thinkingLevel: "low",
+				modelOverrides: { [modelKey]: { thinkingLevel: "medium" } },
+			},
+		});
+		expect(manager.getCompactionThinkingLevel()).toBe("low");
+		expect(manager.getCompactionThinkingLevel(model)).toBe("medium");
+		expect(manager.getCompactionSettings().thinkingLevel).toBe("low");
+		expect(manager.getCompactionSettings(model).thinkingLevel).toBe("medium");
+
+		const invalidManager = SettingsManager.inMemory();
+		invalidManager.applyOverrides({ compaction: { thinkingLevel: "turbo" as never } });
+		expect(() => invalidManager.getCompactionThinkingLevel()).toThrow("Invalid compaction.thinkingLevel setting");
+
+		const invalidOverride = SettingsManager.inMemory();
+		invalidOverride.applyOverrides({
+			compaction: { modelOverrides: { [modelKey]: { thinkingLevel: "turbo" as never } } },
+		});
+		expect(() => invalidOverride.getCompactionThinkingLevel(model)).toThrow(
+			`Invalid compaction.modelOverrides["${modelKey}"].thinkingLevel setting`,
+		);
+	});
 });

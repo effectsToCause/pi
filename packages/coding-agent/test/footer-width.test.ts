@@ -279,4 +279,23 @@ describe("FooterComponent width handling", () => {
 		expect(stats).toContain("$1.234");
 		expect(stats).not.toContain("(sub)");
 	});
+
+	it("displays effective compactionThreshold when auto-compact is enabled and falls back when disabled", () => {
+		const session = createSession({ sessionName: "" });
+		(session as unknown as { state: { model: { contextWindow: number } } }).state.model.contextWindow = 1_048_576;
+		(session as unknown as { getContextUsage: () => unknown }).getContextUsage = () => ({
+			tokens: 210_000,
+			contextWindow: 1_048_576,
+			percent: 20.0,
+			compactionThreshold: 280_000,
+			compactionPercent: 75.0,
+		});
+
+		const footer = new FooterComponent(session, createFooterData(1));
+		footer.setAutoCompactEnabled(true);
+		expect(stripAnsi(footer.render(120)[1])).toContain("75.0%/280k (auto)");
+
+		footer.setAutoCompactEnabled(false);
+		expect(stripAnsi(footer.render(120)[1])).toContain("20.0%/1.0M");
+	});
 });

@@ -123,6 +123,8 @@ export interface CompactionSettings {
 	keepRecentTokens: number;
 	/** Optional hard context token cap at which automatic compaction starts (bounded by contextWindow - reserveTokens). 0 disables. */
 	maxContextTokens?: number;
+	/** Optional thinking level override for compaction summarization calls. */
+	thinkingLevel?: ThinkingLevel;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
@@ -264,16 +266,24 @@ export function estimateProjectedContextTokens(
 }
 
 /**
+ * Compute the effective token threshold at which automatic compaction triggers.
+ */
+export function getCompactionThreshold(
+	contextWindow: number,
+	settings: Pick<CompactionSettings, "reserveTokens" | "maxContextTokens">,
+): number {
+	const windowThreshold = contextWindow - settings.reserveTokens;
+	return settings.maxContextTokens !== undefined && settings.maxContextTokens > 0
+		? Math.min(windowThreshold, settings.maxContextTokens)
+		: windowThreshold;
+}
+
+/**
  * Check if compaction should trigger based on context usage.
  */
 export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {
 	if (!settings.enabled) return false;
-	const windowThreshold = contextWindow - settings.reserveTokens;
-	const threshold =
-		settings.maxContextTokens !== undefined && settings.maxContextTokens > 0
-			? Math.min(windowThreshold, settings.maxContextTokens)
-			: windowThreshold;
-	return contextTokens > threshold;
+	return contextTokens > getCompactionThreshold(contextWindow, settings);
 }
 
 // ============================================================================

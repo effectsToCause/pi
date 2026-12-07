@@ -158,8 +158,15 @@ export class FooterComponent implements Component {
 		const state = this.session.state;
 		const { usageTotals, latestCacheHitRate, contextUsage } = this.getSessionStats();
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
-		const contextPercentValue = contextUsage?.percent ?? 0;
-		const contextPercent = contextUsage?.percent !== null ? contextPercentValue.toFixed(1) : "?";
+		const useCompactionCap =
+			this.autoCompactEnabled &&
+			contextUsage?.compactionThreshold !== undefined &&
+			contextUsage.compactionThreshold > 0 &&
+			contextUsage.compactionThreshold < contextWindow;
+		const displayContextWindow = useCompactionCap ? contextUsage!.compactionThreshold! : contextWindow;
+		const rawPercent = useCompactionCap ? contextUsage?.compactionPercent : contextUsage?.percent;
+		const contextPercentValue = rawPercent ?? 0;
+		const contextPercent = rawPercent !== null ? contextPercentValue.toFixed(1) : "?";
 
 		// Replace home directory with ~
 		let pwd = formatCwdForFooter(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
@@ -200,8 +207,8 @@ export class FooterComponent implements Component {
 		const autoIndicator = this.autoCompactEnabled ? " (auto)" : "";
 		const contextPercentDisplay =
 			contextPercent === "?"
-				? `?/${formatTokens(contextWindow)}${autoIndicator}`
-				: `${contextPercent}%/${formatTokens(contextWindow)}${autoIndicator}`;
+				? `?/${formatTokens(displayContextWindow)}${autoIndicator}`
+				: `${contextPercent}%/${formatTokens(displayContextWindow)}${autoIndicator}`;
 		if (contextPercentValue > 90) {
 			contextPercentStr = theme.fg("error", contextPercentDisplay);
 		} else if (contextPercentValue > 70) {

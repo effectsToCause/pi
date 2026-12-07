@@ -336,6 +336,10 @@ export interface ContextUsage {
 	contextWindow: number;
 	/** Context usage as percentage of context window, or null if tokens is unknown. */
 	percent: number | null;
+	/** Effective auto-compaction cap when lower than contextWindow (e.g. via compaction.maxContextTokens). */
+	compactionThreshold?: number;
+	/** Context usage as percentage of compactionThreshold, or null if tokens is unknown. */
+	compactionPercent?: number | null;
 }
 
 export interface CompactOptions {
