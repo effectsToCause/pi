@@ -249,4 +249,21 @@ describe("compaction model overrides", () => {
 			`Invalid compaction.modelOverrides["${modelKey}"].thinkingLevel setting`,
 		);
 	});
+
+	it("resolves compaction.background globally and per model and validates values", () => {
+		const manager = SettingsManager.inMemory({
+			compaction: {
+				background: true,
+				modelOverrides: { [modelKey]: { background: false } },
+			},
+		});
+		expect(manager.getCompactionBackground()).toBe(true);
+		expect(manager.getCompactionBackground(model)).toBe(false);
+		expect(manager.getCompactionSettings().background).toBe(true);
+		expect(manager.getCompactionSettings(model).background).toBeUndefined();
+
+		const invalidManager = SettingsManager.inMemory();
+		invalidManager.applyOverrides({ compaction: { background: "yes" as never } });
+		expect(() => invalidManager.getCompactionBackground()).toThrow("Invalid compaction.background setting");
+	});
 });

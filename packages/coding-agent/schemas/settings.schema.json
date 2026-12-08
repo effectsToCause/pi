@@ -139,6 +139,10 @@
           ],
           "description": "Optional thinking level override for compaction summarization calls (defaults to the active session thinking level)."
         },
+        "background": {
+          "type": "boolean",
+          "description": "Run threshold auto-compaction asynchronously in the background when below the model's hard window limit (contextWindow - reserveTokens), committing at the next safe turn boundary."
+        },
         "modelOverrides": {
           "type": "object",
           "patternProperties": {
@@ -162,6 +166,9 @@
                 },
                 "thinkingLevel": {
                   "$ref": "#/$defs/ModelThinkingLevel"
+                },
+                "background": {
+                  "type": "boolean"
                 }
               }
             }

@@ -71,7 +71,7 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
-import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import { buildCopilotDynamicHeaders, extractCopilotCredits, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import {
 	appendOpenAIReasoningDetail,
 	type CompletionsThinkingSignature,
@@ -471,7 +471,15 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					output.responseModel ||= chunk.model;
 				}
 				if (chunk.usage) {
+					const prevCredits = output.usage.credits;
 					output.usage = parseChunkUsage(chunk.usage, model);
+					if (prevCredits !== undefined) output.usage.credits = prevCredits;
+				}
+				if (model.provider === "github-copilot") {
+					const copilotCredits = extractCopilotCredits(chunk);
+					if (copilotCredits !== undefined) {
+						output.usage.credits = copilotCredits;
+					}
 				}
 
 				const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
@@ -480,7 +488,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				// Fallback: some providers (e.g., Moonshot) return usage
 				// in choice.usage instead of the standard chunk.usage
 				if (!chunk.usage && (choice as any).usage) {
+					const prevCredits = output.usage.credits;
 					output.usage = parseChunkUsage((choice as any).usage, model);
+					if (prevCredits !== undefined) output.usage.credits = prevCredits;
 				}
 
 				if (isOpenRouter) {

@@ -934,6 +934,29 @@ export class SettingsManager {
 		return (override ?? ordinary) as ThinkingLevel | undefined;
 	}
 
+	getCompactionBackground(model?: Pick<Model<string>, "provider" | "id">): boolean {
+		const compaction = this.settings.compaction;
+		const ordinary = compaction?.background;
+		if (ordinary !== undefined && typeof ordinary !== "boolean") {
+			throw new Error(`Invalid compaction.background setting: ${String(ordinary)}. Expected a boolean.`);
+		}
+
+		const modelKey = model ? `${model.provider}/${model.id}` : undefined;
+		const entry = modelKey !== undefined ? compaction?.modelOverrides?.[modelKey] : undefined;
+		if (entry !== undefined && !isMergeableObject(entry)) {
+			throw new Error(
+				`Invalid compaction.modelOverrides["${modelKey}"] setting: ${String(entry)}. Expected an object.`,
+			);
+		}
+		const override = entry?.background;
+		if (override !== undefined && typeof override !== "boolean") {
+			throw new Error(
+				`Invalid compaction.modelOverrides["${modelKey}"].background setting: ${String(override)}. Expected a boolean.`,
+			);
+		}
+		return override ?? ordinary ?? false;
+	}
+
 	/** Resolve each token setting through model override, ordinary setting, then built-in default. */
 	getCompactionSettings(model?: Pick<Model<string>, "provider" | "id">): {
 		enabled: boolean;
@@ -941,15 +964,18 @@ export class SettingsManager {
 		keepRecentTokens: number;
 		maxContextTokens?: number;
 		thinkingLevel?: ThinkingLevel;
+		background?: boolean;
 	} {
 		const maxContextTokens = this.getCompactionMaxContextTokens(model);
 		const thinkingLevel = this.getCompactionThinkingLevel(model);
+		const background = this.getCompactionBackground(model);
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
 			...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
 			...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+			...(background ? { background: true } : {}),
 		};
 	}
 

@@ -7,6 +7,8 @@ export interface UsageTotals {
 	cacheRead: number;
 	cacheWrite: number;
 	cost: number;
+	credits: number;
+	hasCredits: boolean;
 }
 
 export function createUsageTotals(): UsageTotals {
@@ -16,6 +18,8 @@ export function createUsageTotals(): UsageTotals {
 		cacheRead: 0,
 		cacheWrite: 0,
 		cost: 0,
+		credits: 0,
+		hasCredits: false,
 	};
 }
 
@@ -25,6 +29,10 @@ export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.cacheRead += usage.cacheRead;
 	totals.cacheWrite += usage.cacheWrite;
 	totals.cost += usage.cost.total;
+	if (typeof usage.credits === "number" && Number.isFinite(usage.credits)) {
+		totals.credits += usage.credits;
+		totals.hasCredits = true;
+	}
 }
 
 /** Sum of two usages, keeping the optional token splits when either side reports them. */
@@ -53,6 +61,9 @@ export function combineUsage(first: Usage, second: Usage): Usage {
 			// A sum is provider-reported only when every part is.
 			totalFromProvider: first.cost.totalFromProvider === true && second.cost.totalFromProvider === true,
 		},
+		...(first.credits !== undefined || second.credits !== undefined
+			? { credits: (first.credits ?? 0) + (second.credits ?? 0) }
+			: {}),
 	};
 }
 

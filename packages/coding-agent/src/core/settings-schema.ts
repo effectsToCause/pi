@@ -15,6 +15,7 @@ const CompactionModelOverrideSchema = Type.Object({
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger()),
 	maxContextTokens: Type.Optional(nonNegativeSafeInteger()),
 	thinkingLevel: Type.Optional(ModelThinkingLevelSchema),
+	background: Type.Optional(Type.Boolean()),
 });
 
 const CompactionSettingsSchema = Type.Object({
@@ -31,6 +32,12 @@ const CompactionSettingsSchema = Type.Object({
 		Type.Union([ModelThinkingLevelSchema], {
 			description:
 				"Optional thinking level override for compaction summarization calls (defaults to the active session thinking level).",
+		}),
+	),
+	background: Type.Optional(
+		Type.Boolean({
+			description:
+				"Run threshold auto-compaction asynchronously in the background when below the model's hard window limit (contextWindow - reserveTokens), committing at the next safe turn boundary.",
 		}),
 	),
 	modelOverrides: Type.Optional(

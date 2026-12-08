@@ -125,6 +125,8 @@ export interface CompactionSettings {
 	maxContextTokens?: number;
 	/** Optional thinking level override for compaction summarization calls. */
 	thinkingLevel?: ThinkingLevel;
+	/** Run threshold auto-compaction asynchronously in the background when below contextWindow - reserveTokens. */
+	background?: boolean;
 }
 
 export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {

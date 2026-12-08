@@ -48,6 +48,7 @@ import {
 	resolveGrammarConstrainedSampling,
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
+import { extractCopilotCredits } from "./github-copilot-headers.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 // =============================================================================
@@ -840,6 +841,12 @@ export async function processResponsesStream<TApi extends Api>(
 			}
 		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
 			finalizeResponse(event.response);
+			if (model.provider === "github-copilot") {
+				const copilotCredits = extractCopilotCredits(event);
+				if (copilotCredits !== undefined) {
+					output.usage.credits = copilotCredits;
+				}
+			}
 		} else if (event.type === "error") {
 			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 		} else if (event.type === "response.failed") {

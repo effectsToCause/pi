@@ -67,7 +67,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 	type UnsupportedStrictSchemaKeywordCheck,
 } from "./constrained-sampling.ts";
-import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import { buildCopilotDynamicHeaders, extractCopilotCredits, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
 import {
 	hasExceededStrictToolLimits,
@@ -1021,6 +1021,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							output.usage,
 							event.usage as typeof event.usage & OpenRouterUsageAccounting,
 						);
+					}
+					if (model.provider === "github-copilot") {
+						const copilotCredits = extractCopilotCredits(event);
+						if (copilotCredits !== undefined) {
+							output.usage.credits = copilotCredits;
+						}
 					}
 				}
 			}

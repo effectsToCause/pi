@@ -512,6 +512,11 @@ export interface Usage {
 		/** True when `total` is the billed cost reported by the provider. False when it is a catalog estimate; absent also means false. */
 		totalFromProvider?: boolean;
 	};
+	/**
+	 * Provider-reported credit units consumed by this request, when available
+	 * (e.g. GitHub Copilot AI Units derived from `copilot_usage.total_nano_aiu / 1e9`).
+	 */
+	credits?: number;
 }
 
 export type StopReason = "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";

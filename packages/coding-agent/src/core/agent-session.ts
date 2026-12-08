@@ -231,8 +231,10 @@ export type AgentSessionEvent =
 			result: CompactionResult | undefined;
 			aborted: boolean;
 			willRetry: boolean;
+			background?: boolean;
 			errorMessage?: string;
 	  }
+	| { type: "background_compaction_state"; active: boolean }
 	| { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
 	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
 	| {
@@ -429,6 +431,20 @@ function getNextCycleIndex(
 	return direction === "forward" ? (currentIndex + 1) % length : (currentIndex - 1 + length) % length;
 }
 
+interface BackgroundCompactionState {
+	abortController: AbortController;
+	firstKeptEntryId: string;
+	promise: Promise<void>;
+	readyResult?: {
+		summary: string;
+		firstKeptEntryId: string;
+		tokensBefore: number;
+		usage?: Usage;
+		details?: unknown;
+		fromExtension: boolean;
+	};
+}
+
 export class AgentSession {
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
@@ -459,6 +475,7 @@ export class AgentSession {
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
+	private _bgCompaction: BackgroundCompactionState | undefined = undefined;
 	private _overflowRecoveryAttempted = false;
 
 	// Branch summarization state
@@ -861,12 +878,39 @@ export class AgentSession {
 		);
 	}
 
+	/** Whether threshold compaction can safely run in the background without risking a hard window overflow. */
+	private _canRunThresholdInBackground(
+		contextTokens: number,
+		contextWindow: number,
+		settings: { background?: boolean; reserveTokens: number },
+	): boolean {
+		return (
+			settings.background === true && contextWindow > 0 && contextTokens <= contextWindow - settings.reserveTokens
+		);
+	}
+
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
+		await this._commitReadyBackgroundCompaction();
 		const projection = this.sessionManager.buildSessionProjection();
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
 		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model, projection)) {
 			return { ...context, messages: projection.messages };
+		}
+		const settings = this.settingsManager.getCompactionSettings(model);
+		const contextTokens = estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens;
+		if (this._canRunThresholdInBackground(contextTokens, model.contextWindow, settings)) {
+			this._startBackgroundCompaction(model);
+			return { ...context, messages: projection.messages };
+		}
+		if (this._bgCompaction) {
+			await this._bgCompaction.promise;
+			if (await this._commitReadyBackgroundCompaction()) {
+				const after = this.sessionManager.buildSessionProjection();
+				if (!this._exceedsCompactionThreshold(model, after)) {
+					return { ...context, messages: after.messages };
+				}
+			}
 		}
 		await this._runAutoCompaction("threshold", false);
 		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
@@ -923,9 +967,26 @@ export class AgentSession {
 			}
 			// The route stands: the router already decided this request. The state entry does not change
 			// the projection.
+			if (await this._commitReadyBackgroundCompaction()) {
+				({ previous, context, projection } = await prepare());
+			}
 			if (this._exceedsCompactionThreshold(route.model, projection)) {
-				await this._runAutoCompaction("threshold", false);
-				({ previous, context } = await prepare());
+				const routeSettings = this.settingsManager.getCompactionSettings(route.model);
+				const routeTokens = estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens;
+				if (this._canRunThresholdInBackground(routeTokens, route.model.contextWindow, routeSettings)) {
+					this._startBackgroundCompaction(route.model);
+				} else {
+					if (this._bgCompaction) {
+						await this._bgCompaction.promise;
+						if (await this._commitReadyBackgroundCompaction()) {
+							({ previous, context, projection } = await prepare());
+						}
+					}
+					if (this._exceedsCompactionThreshold(route.model, projection)) {
+						await this._runAutoCompaction("threshold", false);
+						({ previous, context } = await prepare());
+					}
+				}
 			}
 			return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
 		};
@@ -1748,6 +1809,11 @@ export class AgentSession {
 			this._compactionAbortController !== undefined ||
 			this._branchSummaryAbortController !== undefined
 		);
+	}
+
+	/** Whether a non-blocking background compaction is currently summarizing in flight. */
+	get isBackgroundCompacting(): boolean {
+		return this._bgCompaction !== undefined && this._bgCompaction.readyResult === undefined;
 	}
 
 	/** All messages including custom types like BashExecutionMessage */
@@ -2946,6 +3012,7 @@ export class AgentSession {
 		customInstructions: string | undefined,
 		signal: AbortSignal,
 		reason: "manual" | "threshold" | "overflow",
+		background = false,
 	): Promise<CompactionResult> {
 		// Resolve the request only when Pi summarizes itself: routing may call models or fail.
 		const request = await this._getSummarizationRequestAuth(model, signal);
@@ -2964,7 +3031,7 @@ export class AgentSession {
 			this.agent.streamFunction,
 			request.env,
 			this.settingsManager.getRetrySettings(),
-			this._summarizationRetryCallbacks({ source: "compaction", reason }),
+			background ? undefined : this._summarizationRetryCallbacks({ source: "compaction", reason }),
 			undefined, // sessionId
 		);
 	}
@@ -3137,11 +3204,171 @@ export class AgentSession {
 	}
 
 	/**
-	 * Cancel in-progress compaction (manual or auto).
+	 * Cancel in-progress compaction (manual, foreground auto, or background).
 	 */
 	abortCompaction(): void {
 		this._compactionAbortController?.abort();
 		this._autoCompactionAbortController?.abort();
+		this._abortBackgroundCompaction();
+	}
+
+	private _abortBackgroundCompaction(): void {
+		const bg = this._bgCompaction;
+		if (!bg) return;
+		const wasActive = bg.readyResult === undefined;
+		this._bgCompaction = undefined;
+		bg.abortController.abort();
+		if (wasActive) {
+			this._emit({ type: "background_compaction_state", active: false });
+		}
+	}
+
+	/**
+	 * Start a non-blocking background threshold compaction on a snapshot of the active branch.
+	 * The resulting summary is staged and committed at the next safe turn boundary (or immediately
+	 * if the session is idle when summarization finishes).
+	 */
+	private _startBackgroundCompaction(model: Model<any>): boolean {
+		if (this._bgCompaction) return false;
+		const settings = this.settingsManager.getCompactionSettings(model);
+		const pathEntries = this.sessionManager.getBranch();
+		const preparation = prepareCompaction(pathEntries, settings);
+		if (!preparation) return false;
+
+		const abortController = new AbortController();
+		const state: BackgroundCompactionState = {
+			abortController,
+			firstKeptEntryId: preparation.firstKeptEntryId,
+			promise: Promise.resolve(),
+		};
+		this._bgCompaction = state;
+		this._emit({ type: "background_compaction_state", active: true });
+
+		state.promise = (async () => {
+			try {
+				let fromExtension = false;
+				let extensionCompaction: CompactionResult | undefined;
+
+				if (this._extensionRunner.hasHandlers("session_before_compact")) {
+					const extensionResult = (await this._extensionRunner.emit({
+						type: "session_before_compact",
+						preparation,
+						branchEntries: pathEntries,
+						customInstructions: undefined,
+						reason: "threshold",
+						willRetry: false,
+						signal: abortController.signal,
+					})) as SessionBeforeCompactResult | undefined;
+
+					if (extensionResult?.cancel) {
+						return;
+					}
+					if (extensionResult?.compaction) {
+						extensionCompaction = extensionResult.compaction;
+						fromExtension = true;
+					}
+				}
+				if (abortController.signal.aborted || this._bgCompaction !== state) return;
+
+				const compactResult = extensionCompaction
+					? extensionCompaction
+					: await this._runDefaultCompaction(
+							preparation,
+							model,
+							undefined,
+							abortController.signal,
+							"threshold",
+							true,
+						);
+
+				if (abortController.signal.aborted || this._bgCompaction !== state) return;
+
+				state.readyResult = {
+					summary: compactResult.summary,
+					firstKeptEntryId: compactResult.firstKeptEntryId,
+					tokensBefore: compactResult.tokensBefore,
+					usage: compactResult.usage,
+					details: compactResult.details,
+					fromExtension,
+				};
+				this._emit({ type: "background_compaction_state", active: false });
+
+				// If the session is idle, commit right away so the user sees the compacted context immediately.
+				if (!this._isAgentRunActive && !this.isCompacting) {
+					await this._commitReadyBackgroundCompaction();
+				}
+			} catch {
+				// Background compaction failures are non-fatal; clear state so a future turn can retry
+				// or fall back to foreground compaction if the hard context limit is reached.
+			} finally {
+				if (this._bgCompaction === state && state.readyResult === undefined) {
+					this._bgCompaction = undefined;
+					this._emit({ type: "background_compaction_state", active: false });
+				}
+			}
+		})();
+
+		return true;
+	}
+
+	/**
+	 * Commit a finished background compaction if its cut point (`firstKeptEntryId`) is still
+	 * an ancestor on the active branch and no newer compaction has superseded it.
+	 */
+	private async _commitReadyBackgroundCompaction(): Promise<boolean> {
+		const state = this._bgCompaction;
+		if (!state?.readyResult) return false;
+		const ready = state.readyResult;
+		this._bgCompaction = undefined;
+
+		const branch = this.sessionManager.getBranch();
+		const firstKeptIdx = branch.findIndex((entry) => entry.id === ready.firstKeptEntryId);
+		if (firstKeptIdx < 0) return false;
+		if (branch.slice(firstKeptIdx).some((entry) => entry.type === "compaction")) return false;
+
+		this.sessionManager.appendCompaction(
+			ready.summary,
+			ready.firstKeptEntryId,
+			ready.tokensBefore,
+			ready.details,
+			ready.fromExtension,
+			ready.usage,
+		);
+		const newEntries = this.sessionManager.getEntries();
+		this._refreshFinalizedContext();
+		const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+
+		const savedCompactionEntry = newEntries.find(
+			(entry) => entry.type === "compaction" && entry.summary === ready.summary,
+		) as CompactionEntry | undefined;
+
+		if (this._extensionRunner && savedCompactionEntry) {
+			await this._extensionRunner.emit({
+				type: "session_compact",
+				compactionEntry: savedCompactionEntry,
+				fromExtension: ready.fromExtension,
+				reason: "threshold",
+				willRetry: false,
+			});
+		}
+
+		const result: CompactionResult = {
+			summary: ready.summary,
+			firstKeptEntryId: ready.firstKeptEntryId,
+			tokensBefore: ready.tokensBefore,
+			estimatedTokensAfter,
+			usage: ready.usage,
+			details: ready.details,
+		};
+		this._emit({
+			type: "compaction_end",
+			reason: "threshold",
+			result,
+			aborted: false,
+			willRetry: false,
+			background: true,
+		});
+		return true;
 	}
 
 	/**
@@ -3302,7 +3529,35 @@ export class AgentSession {
 		} else {
 			contextTokens = directContextTokens;
 		}
+		if (await this._commitReadyBackgroundCompaction()) {
+			const updatedProjection = this.sessionManager.buildSessionProjection();
+			const updatedTokens = estimateProjectedContextTokens(
+				updatedProjection,
+				this.sessionManager.getBranch(),
+			).tokens;
+			if (!shouldCompact(updatedTokens, contextWindow, settings)) {
+				return false;
+			}
+		}
+
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
+			if (this.model && this._canRunThresholdInBackground(contextTokens, contextWindow, settings)) {
+				this._startBackgroundCompaction(this.model);
+				return false;
+			}
+			if (this._bgCompaction) {
+				await this._bgCompaction.promise;
+				if (await this._commitReadyBackgroundCompaction()) {
+					const updatedProjection = this.sessionManager.buildSessionProjection();
+					const updatedTokens = estimateProjectedContextTokens(
+						updatedProjection,
+						this.sessionManager.getBranch(),
+					).tokens;
+					if (!shouldCompact(updatedTokens, contextWindow, settings)) {
+						return false;
+					}
+				}
+			}
 			return await this._runAutoCompaction("threshold", false);
 		}
 		return false;
@@ -3319,6 +3574,7 @@ export class AgentSession {
 	 * @returns Whether the post-run loop should call `agent.continue()`
 	 */
 	private async _runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
+		this._abortBackgroundCompaction();
 		const model = this.model;
 		const settings = this.settingsManager.getCompactionSettings(model);
 		let abortController: AbortController | undefined;
@@ -4219,6 +4475,8 @@ export class AgentSession {
 		if (targetId === oldLeafId && newLeafId === targetId) {
 			return { cancelled: false };
 		}
+
+		this._abortBackgroundCompaction();
 
 		// Model required for summarization
 		if (options.summarize && !this.model) {

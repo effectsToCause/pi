@@ -12,6 +12,7 @@ type AssistantUsage = {
 	cacheRead: number;
 	cacheWrite: number;
 	cost: { total: number };
+	credits?: number;
 };
 
 function createSession(options: {
@@ -297,5 +298,54 @@ describe("FooterComponent width handling", () => {
 
 		footer.setAutoCompactEnabled(false);
 		expect(stripAnsi(footer.render(120)[1])).toContain("20.0%/1.0M");
+	});
+
+	it("displays cumulative session credits alongside cost when provider reports credits", () => {
+		const session = createSession({
+			sessionName: "",
+			provider: "github-copilot",
+			usingSubscription: true,
+			usage: {
+				input: 1000,
+				output: 200,
+				cacheRead: 5000,
+				cacheWrite: 0,
+				cost: { total: 0.815 },
+				credits: 81.5,
+			},
+			compactionUsage: {
+				input: 500,
+				output: 100,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cost: { total: 0.01 },
+				credits: 1.0,
+			},
+		});
+		const footer = new FooterComponent(session, createFooterData(1));
+		const stats = stripAnsi(footer.render(140)[1]);
+		expect(stats).toContain("$0.825 (sub)");
+		expect(stats).toContain("82.5cr");
+	});
+
+	it("displays 0cr for zero-credit models and compacting indicator during background compaction", () => {
+		const session = createSession({
+			sessionName: "",
+			provider: "github-copilot",
+			usingSubscription: true,
+			usage: {
+				input: 1000,
+				output: 50,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cost: { total: 0.004 },
+				credits: 0,
+			},
+		});
+		(session as unknown as { isBackgroundCompacting: boolean }).isBackgroundCompacting = true;
+		const footer = new FooterComponent(session, createFooterData(1));
+		const stats = stripAnsi(footer.render(140)[1]);
+		expect(stats).toContain("0cr");
+		expect(stats).toContain("compacting");
 	});
 });

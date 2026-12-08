@@ -30,6 +30,14 @@ export function formatTokens(count: number): string {
 	return `${Math.round(count / 1000000)}M`;
 }
 
+export function formatCredits(credits: number): string {
+	if (credits === 0) return "0cr";
+	if (credits < 10) return `${credits.toFixed(2)}cr`;
+	if (credits < 1000) return `${credits.toFixed(1)}cr`;
+	if (credits < 10000) return `${(credits / 1000).toFixed(2)}kcr`;
+	return `${(credits / 1000).toFixed(1)}kcr`;
+}
+
 export function formatCwdForFooter(cwd: string, home: string | undefined): string {
 	if (!home) return cwd;
 
@@ -201,6 +209,9 @@ export class FooterComponent implements Component {
 			const costStr = `$${usageTotals.cost.toFixed(3)}${usingSubscription ? " (sub)" : ""}`;
 			statsParts.push(costStr);
 		}
+		if (usageTotals.hasCredits) {
+			statsParts.push(formatCredits(usageTotals.credits));
+		}
 
 		// Colorize context percentage based on usage
 		let contextPercentStr: string;
@@ -224,6 +235,9 @@ export class FooterComponent implements Component {
 			contextPercentStr = contextPercentDisplay;
 		}
 		statsParts.push(contextPercentStr);
+		if (this.session.isBackgroundCompacting) {
+			statsParts.push(`${theme.fg("dim", "•")} ${theme.fg("warning", "compacting")}`);
+		}
 		if (areExperimentalFeaturesEnabled()) {
 			statsParts.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
 		}

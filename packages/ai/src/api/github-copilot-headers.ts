@@ -35,3 +35,18 @@ export function buildCopilotDynamicHeaders(params: {
 
 	return headers;
 }
+
+/**
+ * Extract provider-reported GitHub Copilot AI credits (AIU) from a streamed chunk/event.
+ * Copilot attaches `copilot_usage: { total_nano_aiu: number, ... }` where 1 AIU = 1e9 nano-AIU.
+ */
+export function extractCopilotCredits(event: unknown): number | undefined {
+	if (!event || typeof event !== "object") return undefined;
+	const copilotUsage = (event as { copilot_usage?: unknown }).copilot_usage;
+	if (!copilotUsage || typeof copilotUsage !== "object") return undefined;
+	const totalNanoAiu = (copilotUsage as { total_nano_aiu?: unknown }).total_nano_aiu;
+	if (typeof totalNanoAiu !== "number" || !Number.isFinite(totalNanoAiu) || totalNanoAiu < 0) {
+		return undefined;
+	}
+	return totalNanoAiu / 1e9;
+}
