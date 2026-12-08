@@ -204,11 +204,18 @@ export class FooterComponent implements Component {
 
 		// Colorize context percentage based on usage
 		let contextPercentStr: string;
-		const autoIndicator = this.autoCompactEnabled ? " (auto)" : "";
+		const displayWindowLabel = formatTokens(displayContextWindow);
+		const fullWindowLabel = formatTokens(contextWindow);
+		const autoIndicator =
+			useCompactionCap && displayWindowLabel !== fullWindowLabel
+				? ` (auto, ${fullWindowLabel})`
+				: this.autoCompactEnabled
+					? " (auto)"
+					: "";
 		const contextPercentDisplay =
 			contextPercent === "?"
-				? `?/${formatTokens(displayContextWindow)}${autoIndicator}`
-				: `${contextPercent}%/${formatTokens(displayContextWindow)}${autoIndicator}`;
+				? `?/${displayWindowLabel}${autoIndicator}`
+				: `${contextPercent}%/${displayWindowLabel}${autoIndicator}`;
 		if (contextPercentValue > 90) {
 			contextPercentStr = theme.fg("error", contextPercentDisplay);
 		} else if (contextPercentValue > 70) {

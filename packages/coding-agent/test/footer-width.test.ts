@@ -280,7 +280,7 @@ describe("FooterComponent width handling", () => {
 		expect(stats).not.toContain("(sub)");
 	});
 
-	it("displays effective compactionThreshold when auto-compact is enabled and falls back when disabled", () => {
+	it("displays effective compactionThreshold alongside full contextWindow when auto-compact is enabled and falls back when disabled", () => {
 		const session = createSession({ sessionName: "" });
 		(session as unknown as { state: { model: { contextWindow: number } } }).state.model.contextWindow = 1_048_576;
 		(session as unknown as { getContextUsage: () => unknown }).getContextUsage = () => ({
@@ -293,7 +293,7 @@ describe("FooterComponent width handling", () => {
 
 		const footer = new FooterComponent(session, createFooterData(1));
 		footer.setAutoCompactEnabled(true);
-		expect(stripAnsi(footer.render(120)[1])).toContain("75.0%/280k (auto)");
+		expect(stripAnsi(footer.render(120)[1])).toContain("75.0%/280k (auto, 1.0M)");
 
 		footer.setAutoCompactEnabled(false);
 		expect(stripAnsi(footer.render(120)[1])).toContain("20.0%/1.0M");
