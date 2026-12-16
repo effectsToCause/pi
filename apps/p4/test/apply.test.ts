@@ -7,6 +7,7 @@
 // restart takes the edit, after which it is no longer named. A page-base edit before the first apply is no change while
 // no page request built the page's base (that apply builds it from the edit), and a change once a page was served. The
 // answer's lines are what `p4 apply` prints.
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -110,7 +111,9 @@ describe("an apply after an edit of p4's own code", () => {
 		assert.deepEqual(answer.restartNeeded, [file("src/worker.ts")]);
 		assert.deepEqual(answer.comparison, { kind: "compared" });
 		assert.ok(
-			answer.lines.includes(`restart needed: ${file("src/worker.ts")} (p4 restart applies it)`),
+			answer.lines.includes(
+				`restart needed: ${file("src/worker.ts")} (p4 restart applies it once the checkout is installed and built)`,
+			),
 			answer.lines.join("\n"),
 		);
 		assert.deepEqual(await workers(server), pids, "the worker was not restarted");

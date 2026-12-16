@@ -1,130 +1,272 @@
-// The session frame (target §20): the main area for a session inside the coding app: its header (name, status mark,
-// gear, the header items of `SessionParts`, a toggle per side entry: pressed while the entry is open in the area;
-// Things · N, which on a phone ends the area's strip instead), then the session's area (`session-area.tsx`): the
-// transcript and the composer (the `Transcript` and `SessionComposer` tokens: a plugin swaps either through
-// `Components`; the composer's pickers set the model), the transcript's `onShown` marking the session read, beside
-// every view opened in the area (a side entry of `SessionParts`, a thing), whose opener it provides to what it shows
-// (`useSessionSide`). The area is stored per person, device and session (`useStoredGrid`); a session met archived or
-// gone for the reader drops its stored area. A reader who may write (Send) gets the composer, quotes an answer into it
-// (`onQuote` to the composer's handle) and opens its model picker from a run that ended for want of a model
-// (`onPickModel`); one who may not gets none of them, whichever composer `Components` has. Archived or gone for the
-// reader, it is "Not available" in place, the address kept.
+// The session frame (target §20): the main area for a session in the coding app, bound to one of its conversations.
+// Each conversation's area is stored on its own per person, device and session, so going to a subagent and back shows
+// each one's layout again. A reader who may not write (Send) gets no composer, whichever composer `Components` has.
+// Only the main conversation's answers mark the session read; showing it holds the session's presence (the reader is
+// here). Archived or gone for the reader, it is "Not available" in place, the address kept.
+//
+// Placed by another app (`PlacedSessionFrame`), it keeps its focused view and conversation in its own state, never the
+// address: no history step, Back is the placing app's; there it has a header of its own (`SessionHeader`), which the
+// coding app's own session screen has not: the window's title bar names no screen and the rail shows where it is.
 
-import { Skeleton } from "@earendil-works/elanor-react";
-import { AgentConversation, MAIN_CONVERSATION, type SessionId, type Workspace, withTicks } from "@earendil-works/p4/v1";
+import { Notice, Skeleton } from "@earendil-works/elanor-react";
+import type { SessionId } from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
+import { AgentConversation, SessionPresence } from "@earendil-works/p4/v1/sessions";
 import {
+	ErrorLine,
 	NotAvailable,
+	slotOf,
+	type Target,
+	useHeld,
+	useHost,
+	useHostedRoute,
+	usePageSlot,
+	useRegistry,
+	useWorkspace,
+	type ViewRoute,
+} from "@earendil-works/p4/v1/web";
+import { useRoute } from "@earendil-works/p4/v1/web/kit";
+import { SessionPlaceCommands, useMainConversation } from "@earendil-works/p4/v1/web/sessions";
+import { ConversationCommands, SubagentPane, SubagentsBar } from "@earendil-works/p4/v1/web/subagents";
+import { TargetCommands } from "@earendil-works/p4/v1/web/things";
+import {
+	AttachDrop,
+	type OpenConversation,
+	OpenConversationProvider,
 	type Quote,
+	SessionCommands,
 	SessionComposer,
 	type SessionComposerHandle,
 	SessionParts,
 	SessionSideProvider,
-	type StoredGrid,
-	type ThingHold,
 	Transcript,
-	useHeld,
-	useLive,
-	useRegistry,
-	useStoredGrid,
-	useWorkspace,
-	type ViewRoute,
-} from "@earendil-works/p4/v1/web";
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { CodingRoute } from "./app-route.ts";
-import { type AreaGrid, areaGridKey, FRESH_AREA, parseAreaGrid } from "./area-grid.ts";
+	TranscriptDock,
+	useMarkRead,
+} from "@earendil-works/p4/v1/web/transcript";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { addressedMessage, type CodingRoute, codingRoute } from "./app-route.ts";
+import { Areas, areaPart, type StoredArea } from "./area-grid.ts";
 import { useAreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
-import { useMarkRead } from "./mark-read.ts";
+import type { SessionFrameProps } from "./contract.web.ts";
+import { SidePanelCommand } from "./pane-commands.tsx";
 import { SessionArea } from "./session-area.tsx";
 import { SessionHeader } from "./session-header.tsx";
 import { type FrameParts, frameParts } from "./session-parts.ts";
 import { SessionThings, useSessionThings } from "./session-things.tsx";
+import { useShownThings } from "./shown-things.ts";
 
-/** Session `session`'s frame over the app's `route` (its area's focused view and that view's piece). */
-export function SessionFrame({
+/** Where the frame is drawn: in the coding app, or placed by another app, which gives it its header. */
+const FramePlace = createContext<"app" | "placed">("app");
+
+/** Session `session`'s frame placed by another app: `SessionFrame`'s implementation (see the file's head). */
+export function PlacedSessionFrame({ session }: SessionFrameProps) {
+	// Keyed by its session: another session starts at its main conversation's transcript.
+	return <Placed key={session} session={session} />;
+}
+
+/** The frame over a route of its own: its moves change only its piece, which no address holds. */
+function Placed({ session }: SessionFrameProps) {
+	const [piece, setPiece] = useState<readonly string[]>([]);
+	const route = useHostedRoute(codingRoute, piece, setPiece);
+	return (
+		<FramePlace.Provider value="placed">
+			<div className={styles.placed}>
+				<RoutedSessionFrame route={route} session={session} />
+			</div>
+		</FramePlace.Provider>
+	);
+}
+
+/**
+ * The frame holds the session's workspace for its states alone (denied, failed, ready): its header holds `info` and
+ * its mark `activity`, so a fact changing (a message, a run starting or ending) renders the mark alone.
+ */
+const NO_READ = [] as const;
+
+/** Session `session`'s frame over the app's `route` (the conversation it is bound to, its area's focused view). */
+export function RoutedSessionFrame({
 	session,
 	route,
 }: {
 	readonly session: SessionId;
 	readonly route: ViewRoute<CodingRoute>;
 }) {
-	const held = useWorkspace(session);
+	const held = useWorkspace(session, NO_READ);
 	const entries = useRegistry(SessionParts);
 	const parts = useMemo(() => (entries === undefined ? undefined : frameParts(entries)), [entries]);
-	const area = useStoredGrid(areaGridKey(session), { parse: parseAreaGrid, initial: FRESH_AREA });
-	const denied = held.kind === "denied";
-	const [, , drop] = area;
-	// Met archived or gone for the reader: its stored area goes (the record of a session never met again is bounded
-	// by the grid store's eviction).
+	// The session's main conversation (A's `main`; the transcript loads until A answers it): a switch of the session's
+	// tree moves it, and the frame draws the new one.
+	const mainHold = useMainConversation(session);
+	const main = mainHold.kind === "ready" ? mainHold.main : undefined;
+	// The conversation the view is bound to: a subagent's the address names (`null`: the main one, named or not).
+	const named = conversationOf(route.value);
+	const bound = named === main ? null : named;
+	const shown = named ?? main;
+	// The first main key fills in the loading frame. Once known, only showing a different conversation restarts it.
+	const [frame, setFrame] = useState({ shown, key: shown ?? "" });
+	if (shown !== undefined && shown !== frame.shown)
+		setFrame({ shown, key: frame.shown === undefined ? frame.key : shown });
+	const part = areaPart(session, bound);
+	const area = usePageSlot(Areas, part);
+	const { remove } = slotOf(useHost(), Areas, part);
+	const denied = held.kind === "unavailable";
+	const reveal = route.value.kind === "message";
+	// Met archived or gone for the reader: its stored area goes (the record of a session never met again, and a
+	// subagent's area not shown then, are bounded by the slot store's eviction).
 	useEffect(() => {
-		if (denied) drop();
-	}, [denied, drop]);
+		if (denied) remove();
+	}, [denied, remove]);
 	if (denied) return <NotAvailable />;
-	if (parts === undefined) return <Skeleton data-coding-frame-loading="" />;
-	return <FrameBody area={area} held={held} parts={parts} route={route} session={session} />;
+	if (held.kind === "failed") return <ErrorLine text={held.error} />;
+	// The session's agent thing refused or failed: no conversation to show, said so instead of loading for good.
+	if (mainHold.kind === "unavailable") return <NotAvailable />;
+	if (mainHold.kind === "failed") return <ErrorLine text={mainHold.error} />;
+	// Wait for the main key before a reveal, so the first frame uses the conversation's current role.
+	if (parts === undefined || (reveal && mainHold.kind === "loading")) return <Skeleton data-coding-frame-loading="" />;
+	return (
+		<FrameBody area={area} bound={bound} key={frame.key} main={main} parts={parts} route={route} session={session} />
+	);
 }
 
-/** The frame of a session the reader may see, with the registry's `parts` there and its stored `area`. */
+/** The conversation the app's route binds the session view to: a subagent's, else `null` (the main one). */
+function conversationOf(route: CodingRoute): ConversationKey | null {
+	switch (route.kind) {
+		case "message":
+		case "conversation":
+		case "side":
+		case "thing":
+			return route.conversation;
+		default:
+			return null;
+	}
+}
+
+/**
+ * The frame of a session the reader may see, bound to conversation `bound` (`null`: the main one, `main` once A
+ * answers it), with the registry's `parts` there and that conversation's stored `area`.
+ */
 function FrameBody({
 	session,
-	held,
 	parts,
 	route,
+	bound,
+	main,
 	area,
 }: {
 	readonly session: SessionId;
-	readonly held: ThingHold<typeof Workspace>;
 	readonly parts: FrameParts;
 	readonly route: ViewRoute<CodingRoute>;
-	readonly area: StoredGrid<AreaGrid>;
+	readonly bound: ConversationKey | null;
+	readonly main: ConversationKey | undefined;
+	readonly area: StoredArea;
 }) {
-	const moves = useAreaMoves(route, parts.side, area);
+	const moves = useAreaMoves(route, bound, parts.side, area);
+	const placed = useContext(FramePlace) === "placed";
+	// Showing the session is being here (`SessionPresence`), with or without a header to say who else is.
+	useHeld(SessionPresence, { session }, NO_READ);
+	// What the agents show the people viewing the session opens in this area.
+	useShownThings(session, moves.side);
 	const things = useSessionThings(session);
-	const thingsButton = things.length === 0 ? undefined : <SessionThings rows={things} session={session} />;
-	const onShown = useMarkRead(session);
+	const thingsButton = useMemo(
+		() =>
+			things.kind === "ready" && things.rows.length === 0 ? undefined : (
+				<SessionThings session={session} things={things} />
+			),
+		[things, session],
+	);
+	const { onShown, error: markError } = useMarkRead(session);
 	const composer = useRef<SessionComposerHandle>(null);
-	// The same reference the transcript and the composer hold (`useHeld`): Send gives the composer, so the Quote.
-	const feed = useLive(useHeld(AgentConversation, { session, conversation: MAIN_CONVERSATION }));
-	const writes = withTicks(feed, "send") !== undefined;
+	// The session as the things plugin's commands on a target take it (Copy link, Share…).
+	const target = useMemo<Target>(() => ({ kind: "workspace", workspace: session }), [session]);
+	// The conversation shown: the subagent's the view is bound to, else the main one.
+	const shown = bound ?? main;
+	const subagent = bound !== null;
+	// The page can keep this frame drawn while another address resolves. Only the matching destination owns a reveal.
+	const revealEntry = addressedMessage(session, route.value, useRoute());
+	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer, so
+	// the Quote.
+	const feed = useHeld(AgentConversation, shown === undefined ? undefined : { session, conversation: shown }, NO_READ);
+	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
+	const { act, side } = moves;
+	// A subagent `beside` the one shown: its tab in this area (a chip of a transcript, a row of the summary's list),
+	// never the one shown (its transcript is on screen already); else the conversation in place of the one shown.
+	const open = useCallback<OpenConversation>(
+		(conversation, where) => {
+			if (where === "beside" && conversation !== main && conversation !== shown)
+				side.open(SubagentPane, conversation);
+			else act.conversation(conversation === main ? null : conversation);
+		},
+		[act, side, main, shown],
+	);
 	// One function while the reader writes: the transcript renders again only for what it shows, not for the area.
 	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
 	const pickModel = useCallback(() => composer.current?.pickModel(), []);
 	// One element for the frame's life but for what it shows: the transcript pane renders it wherever the pane moves.
 	const conversation = useMemo(
 		() => (
-			<div className={styles.conversation}>
-				<Transcript
-					conversation={MAIN_CONVERSATION}
-					onPickModel={writes ? pickModel : undefined}
-					onQuote={writes ? quote : undefined}
-					onShown={onShown}
-					session={session}
-				/>
-				{writes ? <SessionComposer conversation={MAIN_CONVERSATION} ref={composer} session={session} /> : null}
-			</div>
+			<AttachDrop to={composer}>
+				<div className={styles.conversation}>
+					{/* A read mark the server refused (not for being lower: that one is done). */}
+					{markError === undefined ? null : (
+						<Notice.Root className={styles.notice} data-notice="warning" semantic="warning">
+							<Notice.Icon />
+							<Notice.Title>{markError}</Notice.Title>
+						</Notice.Root>
+					)}
+					<Transcript
+						conversation={shown}
+						onPickModel={writes ? pickModel : undefined}
+						onQuote={writes ? quote : undefined}
+						// The session's read mark follows its main conversation's answers, never a subagent's.
+						onShown={subagent ? undefined : onShown}
+						revealEntry={revealEntry}
+						session={session}
+					/>
+					<TranscriptDock>
+						{/* In a subagent's view too: the way to the main conversation and the others stays where it was. */}
+						{main !== undefined && shown !== undefined ? (
+							<SubagentsBar conversation={shown} session={session} />
+						) : null}
+						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
+						{writes && shown !== undefined ? (
+							<SessionComposer conversation={shown} key={shown} ref={composer} session={session} />
+						) : null}
+					</TranscriptDock>
+				</div>
+			</AttachDrop>
 		),
-		[writes, pickModel, quote, onShown, session],
+		[main, shown, subagent, writes, pickModel, quote, onShown, markError, revealEntry, session],
 	);
 	return (
-		<SessionSideProvider value={moves.side}>
-			<div className={styles.frame} data-coding-session={session}>
-				<SessionHeader
-					items={parts.header}
-					onToggle={moves.act.toggle}
-					open={moves.openParts}
-					session={session}
-					side={parts.side}
-					things={moves.narrow ? undefined : thingsButton}
-					workspace={held}
-				/>
-				<SessionArea
-					conversation={conversation}
-					entries={parts.side}
-					moves={moves}
-					session={session}
-					stripEnd={thingsButton}
-				/>
-			</div>
-		</SessionSideProvider>
+		<OpenConversationProvider value={open}>
+			<SessionSideProvider value={moves.side}>
+				<div className={styles.frame} data-coding-session={session}>
+					{placed ? (
+						<SessionHeader
+							conversation={shown}
+							items={parts.header}
+							session={session}
+							subagent={subagent}
+							things={moves.narrow ? undefined : thingsButton}
+						/>
+					) : null}
+					<SessionArea
+						conversation={shown}
+						entries={parts.side}
+						menu={parts.menu}
+						moves={moves}
+						session={session}
+						stripEnd={thingsButton}
+						transcript={conversation}
+					/>
+					<SessionPlaceCommands session={session} />
+					<ConversationCommands conversation={shown} session={session} />
+					{shown === undefined ? null : <SessionCommands conversation={shown} session={session} />}
+					<SidePanelCommand moves={moves} />
+					<TargetCommands target={target} />
+				</div>
+			</SessionSideProvider>
+		</OpenConversationProvider>
 	);
 }

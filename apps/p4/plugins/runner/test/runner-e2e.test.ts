@@ -4,23 +4,25 @@
 // apply's worker step is the new runner's, so a worker plugin changed in the same apply reaches the worker the new
 // runner started. A held session comes back by itself: the route's resolve waits for the next runner while there is
 // none, starts again on it a start the old runner refused at its close, and resolves again a session whose worker the
-// old runner stopped before its handshake, and a session the old runner failed (a crash) is recovered on the new one,
-// a stopped one kept stopped. A stop keeps a held session stopped until `retry`, also through an apply
-// after a crash; an apply after a crash starts a held session again; a retry while a stop waits for a start under way
-// leaves the holder live. A server's close stops its live workers cleanly: none is reported as a crash. Through a wrap
-// that adapts the link (`test/plugins/bridge/`, closes carried both ways): a hold reaches the worker, an exit before
-// its channel's close fails the session with the exit's reason and arms no kill after it, a stop asked while the start
-// ran is a stop.
+// old runner stopped before its handshake, and a session the old runner failed (a crash) is recovered on the new one, a
+// stopped one kept stopped. A stop keeps a held session stopped until `retry`, also through an apply after a crash; an
+// apply after a crash starts a held session again; a retry while a stop waits for a start under way leaves the holder
+// live. A held session whose worker lost its link comes back on a new worker without a retry, a second loss within the
+// minute failing it. A server's close stops its workers cleanly, running or still starting, also when their exits count
+// before the runner's close: none is reported as a crash or a failed start. Through a wrap that adapts the link
+// (`test/plugins/bridge/`, closes carried both ways): a hold reaches the worker, an exit before its channel's close
+// fails the session with the exit's reason and arms no kill after it, a stop asked while the start ran is a stop.
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
 import { type PluginScript, processLock, ServerRuntime, WorkerRunners } from "@earendil-works/p4/v1/server";
-import { ids, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
+import { ids, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
 import { Probe } from "../../../test/plugins/probe/contract.ts";
 import {
 	AGENTS_PROBE,
@@ -32,7 +34,7 @@ import {
 	PROBE,
 	WITHOUT_SESSIONS,
 } from "../../../test/support.ts";
-import { eventually, within } from "../../../test/until.ts";
+import { eventually } from "../../../test/until.ts";
 import { GRACE_MS } from "../worker-process.ts";
 
 /**
@@ -50,6 +52,12 @@ const Marked = constantContract(MARKED);
 
 /** The test plugin whose wrap adapts every start's link (outside the runner's directory: plugins never nest). */
 const BRIDGE = fileURLToPath(new URL("../../../test/plugins/bridge/", import.meta.url));
+
+/**
+ * The test plugin whose native a server's close closes before the runner's, once every worker's exit counted: the
+ * order a loaded machine may give.
+ */
+const SLOW_CLOSE = fileURLToPath(new URL("../../../test/plugins/slow-close/", import.meta.url));
 
 /** How long a worker whose link is gone gets before its group is killed (`worker-process.ts`). */
 const GRACE = GRACE_MS;
@@ -280,8 +288,11 @@ describe("a reload of the runner plugin after a crash", () => {
 describe("a server's close", () => {
 	// clean-runner round 6 (Opus M1): the host closed the workers' links before the runner's stop, the lost link armed a
 	// kill as a crash, and the stop that followed was swallowed: every live worker was reported crashed at every close.
+	// The slow close lets the worker's exit count before the runner's close: a lost link then, its session to start
+	// again, until the runner counted as closing from its object's end.
 	it("stops its live workers cleanly: none is reported as a crash", async () => {
-		const t = await testServer({ plugins: [PROBE, AGENTS_PROBE], leaveOut: WITHOUT_SESSIONS }, context);
+		const plugins = [PROBE, AGENTS_PROBE, SLOW_CLOSE];
+		const t = await testServer({ plugins, leaveOut: WITHOUT_SESSIONS }, context);
 		const { client, session } = await oneSession(t);
 		const held = await client.get(Probe, { session }, context);
 		const pid = held.pid.value;
@@ -297,6 +308,40 @@ describe("a server's close", () => {
 			reported.filter((line) => line.includes("runner")),
 			[],
 		);
+	});
+
+	// A worker that has not said `ready` (it waits for its session's lock) when the close ends its link: a failed start,
+	// "its link was lost (closed by the server)", until the close counted as its stop.
+	it("stops a worker still starting cleanly: no failed start is reported", async () => {
+		const plugins = [PROBE, AGENTS_PROBE, SLOW_CLOSE];
+		const t = await testServer({ plugins, leaveOut: WITHOUT_SESSIONS }, context);
+		running = t;
+		const { client, session } = await oneSession(t);
+		const runner = (await t.host.registry(WorkerRunners, context)).value;
+		if (runner === undefined) return assert.fail("no runner");
+		const dir = join(t.dataDir, "workers", session);
+		// The session's lock held: the worker forks, makes its directory and waits for the lock, never ready.
+		const lock = await processLock(`p4-session:${dir}`, context);
+		const reported: string[] = [];
+		const spy = mock.method(console, "error", (...args: unknown[]) => void reported.push(args.map(String).join(" ")));
+		try {
+			client.hold(Probe, { session }, context);
+			await eventually(
+				() => runner.state(),
+				(state) => state[session]?.status === "starting",
+			);
+			await eventually(() => readdir(dir));
+			await t.close(context);
+		} finally {
+			spy.mock.restore();
+			await lock.release();
+		}
+		assert.deepEqual(t.errors, []);
+		assert.deepEqual(
+			reported.filter((line) => line.includes("runner")),
+			[],
+		);
+		assert.deepEqual(runner.state(), {});
 	});
 });
 
@@ -318,6 +363,25 @@ describe("a stop of a held session", () => {
 		runner.retry(session);
 		await until(held.pid, (now) => now !== pid, within("the new worker's pid", context));
 		await held.busy(0, context);
+	});
+});
+
+describe("a lost link", () => {
+	// A server that stalled past the worker's heartbeat left the session failed for good: every open refused it.
+	it("a held session whose worker closed its link comes back on a new worker without a retry; a second loss within the minute fails it", async () => {
+		const t = await testServer({ plugins: [PROBE, AGENTS_PROBE], leaveOut: WITHOUT_SESSIONS }, context);
+		running = t;
+		const { client, session } = await oneSession(t);
+		const held = await client.get(Probe, { session }, context);
+		const pid = held.pid.value;
+		// Its answer may lose the race with the worker's close of its channel: either is an outcome.
+		await held.unlink(context).catch(() => null);
+		await until(held.pid, (now) => now !== pid, within("the new worker's pid", context));
+		await held.busy(0, context);
+		await held.unlink(context).catch(() => null);
+		const failed = await until(held.state, (state) => state.kind === "failed", within("the hold failing", context));
+		assert.ok(failed.kind === "failed");
+		assert.match(failed.cause.error.message, /lost its link \(closed by the worker\) again within 60 s of the last/);
 	});
 });
 

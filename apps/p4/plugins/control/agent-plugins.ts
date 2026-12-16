@@ -1,9 +1,6 @@
-// `pi.control.agent-plugins { session }` on the server (`agent-contract.ts`, target §21): a session's agents' apply
-// and restart, held by that session's worker only. Each call first asks whether the session's agents hold Work on This
-// device, the server's machine (the machine rule, as a session's location asks it): the power of a shell on that
-// machine, where `p4 apply` and `p4 restart` run. Asked at the call, so a role taken back refuses the next call. The
-// apply is the base's one apply path; the restart answers, then the server closes and its supervisor starts it again,
-// refused on a server no supervisor runs (it would only stop).
+// `pi.control.agent-plugins { session }` on the server: a session's agents' apply and restart, held by its worker only.
+// Each call asks whether the session's agents hold Work on This device, the server's machine: the power of a shell
+// there, where `p4 apply` and `p4 restart` run. Asked at the call, so a role taken back refuses the next call.
 
 import {
 	allow,
@@ -14,17 +11,10 @@ import {
 	type FacetHost,
 	forbidden,
 	type P4Principal,
-	ThisDevice,
 } from "@earendil-works/p4/v1";
-import {
-	type ApplyResult,
-	machineAnswer,
-	machineAvailable,
-	OneThing,
-	ServerRuntime,
-	Things,
-} from "@earendil-works/p4/v1/server";
+import { type ApplyResult, ServerRuntime } from "@earendil-works/p4/v1/server";
 import { AgentPlugins } from "./agent-contract.ts";
+import { agentsHoldWork } from "./contract.server.ts";
 import { messages } from "./messages.ts";
 import { restartSupervised } from "./restart.ts";
 
@@ -49,15 +39,13 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 			const runtime = self.registry(ServerRuntime);
 			/** Refuses unless the session's agents hold Work on This device. */
 			const mayControl = async (ctx: Ctx<P4Principal>) => {
-				const device = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value;
-				const agents = { kind: "agent", session } as const;
-				// A session's id is its workspace's.
-				const answer =
-					device === "" ? undefined : await machineAnswer(await ctx.get(Things, {}), session, device, agents, ctx);
-				if (!machineAvailable(agents, answer)) throw forbidden(NO_WORK, { message: messages.message("noWork") });
+				if (!(await agentsHoldWork(session, ctx)))
+					throw forbidden(NO_WORK, { message: messages.message("noWork") });
 			};
 			return {
 				started: constant(STARTED),
+				failedStarts: constant([...runtime.value.failedStarts]),
+				log: constant(runtime.value.log),
 				apply: async (_args, ctx) => {
 					await mayControl(ctx);
 					const applied = await runtime.value.apply(ctx);
@@ -65,7 +53,7 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 				},
 				restart: async (_args, ctx) => {
 					await mayControl(ctx);
-					return restartSupervised(runtime.value, NO_SUPERVISOR);
+					return restartSupervised(runtime.value, NO_SUPERVISOR, ctx);
 				},
 			};
 		},

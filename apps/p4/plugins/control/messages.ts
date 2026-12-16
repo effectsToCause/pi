@@ -1,4 +1,4 @@
-// The control plugin's texts (decision 65): what a refused agent reads, and its tools' cards in a transcript.
+// The control plugin's texts: what a refused agent reads, and its tools' cards in a transcript.
 
 import { controlPlugin } from "./plugin.ts";
 
@@ -6,6 +6,8 @@ import { controlPlugin } from "./plugin.ts";
 export const messages = controlPlugin.messages({
 	en: {
 		noWork: "Applying and restarting need Work on This device for this session's agents.",
+		notStartable: (problems: string) =>
+			`Not restarted: the server would not start on the checkout as it is, so it keeps running.\n${problems}`,
 		cardApplying: "Applying plugin changes",
 		cardApplied: "Applied plugin changes",
 		cardApplyFailed: "Apply failed",

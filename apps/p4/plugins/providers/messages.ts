@@ -1,8 +1,22 @@
-// The providers plugin's texts people see (decision 65): the interface's ticks' labels, the add dialog's heading, the
-// sign-in form's, the Settings part's and the model picker's texts, the model mentions' groups and descriptions, and
-// the refusals a person can cause. Imported by the contract, the server's objects and every facet that renders.
+// The providers plugin's texts people see, the refusals a person can cause among them.
 
+import { formatNumber, formatTime } from "@earendil-works/p4/v1";
 import { providersPlugin } from "./plugin.ts";
+
+/** How `refreshedAt` shows the time: one options object, so Chord keeps one formatter for it per reader's language. */
+const REFRESHED: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+
+/** How a lifetime shows each unit: one options object per unit, so Chord keeps one formatter for each. */
+const HOURS: Intl.NumberFormatOptions = { style: "unit", unit: "hour", unitDisplay: "long" };
+const MINUTES: Intl.NumberFormatOptions = { style: "unit", unit: "minute", unitDisplay: "long" };
+const SECONDS: Intl.NumberFormatOptions = { style: "unit", unit: "second", unitDisplay: "long" };
+
+/** `seconds` in the largest unit that divides it: "1 hour", "5 minutes", "90 seconds". */
+function lifetime(seconds: number): string {
+	if (seconds % 3600 === 0) return formatNumber(seconds / 3600, HOURS);
+	if (seconds % 60 === 0) return formatNumber(seconds / 60, MINUTES);
+	return formatNumber(seconds, SECONDS);
+}
 
 /** The providers plugin's texts, by key. */
 export const messages = providersPlugin.messages({
@@ -16,26 +30,6 @@ export const messages = providersPlugin.messages({
 		tickManage: "Manage",
 		/** A text the provider gives as it is (a sign-in method's name: "Anthropic API key"). */
 		providerText: (text: string) => text,
-		// The sign-in form.
-		method: "How to sign in",
-		openProvider: (provider: string) => `Open ${provider} to sign in`,
-		deviceCode: "Your code",
-		copy: "Copy",
-		copied: "Copied",
-		submit: "Continue",
-		show: "Show",
-		hide: "Hide",
-		working: "Signing in…",
-		done: "Signed in",
-		tryAgain: "Try again",
-		cancel: "Cancel",
-		noSignIn: "This provider has no sign-in here.",
-		// Why a sign-in ended.
-		failed: "The sign-in failed.",
-		// A flow's own words for why it failed (pi-ai's: "That code was wrong.").
-		failedWith: (why: string) => why,
-		expired: "The sign-in took too long.",
-		stopped: "The sign-in was interrupted. Start it again.",
 		// The Settings part.
 		provider: "Provider",
 		status: "Status",
@@ -43,10 +37,36 @@ export const messages = providersPlugin.messages({
 		signedInHow: (how: string) => `Signed in · ${how}`,
 		methodSubscription: "subscription",
 		methodApiKey: "API key",
+		/** A login from an environment variable: the variable it follows. */
+		fromVariable: (variable: string) => `From environment variable ${variable}`,
+		/** `fromVariable` while the server can't follow the variable (its watch failed): a restart follows it again. */
+		fromVariableNotFollowed: (variable: string) =>
+			`From environment variable ${variable} · changes aren't picked up until Pi restarts`,
 		signInAgain: "Sign in again",
 		finishSignIn: "Finish signing in first.",
 		models: "Models",
 		noModels: "No models for this account.",
+		/** A model provider whose models can't be listed now (its provider's module won't load, say). */
+		modelsUnlisted: "Its models can't be listed right now.",
+		/** When the models were last refreshed from their live catalog: the label, the time, or not yet. */
+		modelsRefreshedLabel: "Models last refreshed",
+		refreshedAt: (at: number) => formatTime(at, REFRESHED),
+		notRefreshedYet: "Not yet",
+		refreshModels: "Refresh",
+		refreshFailed: "Couldn't refresh the models. Try again later.",
+		noCatalog: "This provider's models aren't refreshed here.",
+		// The prompt cache settings.
+		promptCache: "Prompt cache",
+		cacheRetention: "Cache retention",
+		/** pi-ai's prompt cache retention tiers; how long each lasts is the model's. */
+		retentionShort: "Short",
+		retentionLong: "Long",
+		/** A tier with the lifetimes its models give it: "Short (5 minutes)". */
+		retentionLifetimes: (tier: string, lifetimes: string) => `${tier} (${lifetimes})`,
+		/** A prompt cache entry's lifetime, in the largest whole unit. */
+		lifetime: (seconds: number) => lifetime(seconds),
+		keepWarm: "Keep cache warm",
+		keepWarmHint: "Refreshes a conversation's cache before it expires, while that costs less than writing it again.",
 		// The model picker.
 		model: "Model",
 		/** A model's name as its skeleton's size while the models load; never shown. */
@@ -65,6 +85,9 @@ export const messages = providersPlugin.messages({
 		modelGone: (model: string) =>
 			`${model} isn't offered here any more: messages get no answer until another model is chosen.`,
 		thinkingLevel: "Thinking level",
+		// The command menu's model commands (`model-commands.tsx`).
+		changeModel: "Change model…",
+		thinkingLevelCommand: "Thinking level…",
 		thinking: "Thinking",
 		pickedModel: (name: string, provider: string) => `Model: ${name} (${provider})`,
 		pickedLevel: (level: string) => `Thinking level: ${level}`,
@@ -74,12 +97,47 @@ export const messages = providersPlugin.messages({
 		thinkingTitle: "Thinking levels",
 		thinkingMention: "thinking level",
 		// Refusals a person can cause.
-		noAttempt: "That sign-in is not yours, was used, or ran out. Sign in again.",
-		otherFlow: "That sign-in was for another provider.",
+		noAttempt: "That attempt to sign in isn't yours, was used, or ran out. Try signing in again.",
 		notInSession: "Nothing of this session is given to you.",
+		modelsUnavailable: "The models here aren't given to you.",
 		notPresent: "You are not in this workspace.",
 		notOffered: "This model is not offered here.",
 		signInFirst: "Sign in to this provider again.",
-		providersLine: "The sign-ins the sessions here use for models.",
+		providersLine: "The model providers the sessions here sign in to for models.",
+		// A provider's configuration refused (`check-config.ts`, `compose.ts`): fields and rules, never a value.
+		checkName: "Not a provider name: 1 to 200 characters, no control characters.",
+		checkSchema: (problem: string) => `Not pi's provider entry: ${problem}`,
+		checkOauthIgnored: "OAuth sign-ins are made in the app: oauth is not applied.",
+		checkAppKeys: "Set the key with Sign in, and headers in their rows: not in the configuration.",
+		checkAdminLiteral: 'A key in a file every user of this machine can read: use "$NAME" or "!command" instead.',
+		checkModelTwice: (model: string) => `Model ${model} is listed twice.`,
+		checkModelHeaders: "A model's headers take plain values: a variable or a command goes on the provider.",
+		checkRadiusRoute: "Radius's address comes with its sign-in: baseUrl and api can't be set.",
+		checkEmpty: 'Must specify "baseUrl", "headers", "compat", "modelOverrides", "models", "apiKey" or "authHeader".',
+		checkModelApi: (model: string) => `Model ${model}: pi can't send to that API here.`,
+		checkNoModels: "Lists no models.",
+		checkCompatibleApi:
+			"Speaks one of openai-completions, openai-responses, anthropic-messages, google-generative-ai, mistral-conversations.",
+		checkNoAddress: "Needs an address (baseUrl), on the provider or each model.",
+		composeNoApi: (model: string) => `Model ${model}: no "api", on the provider or the model.`,
+		composeNoAddress: (model: string) => `Model ${model}: no "baseUrl", on the provider or the model.`,
+		// A request's key or header that couldn't be resolved, and the refusals of configuration writes.
+		keyMissing: (names: string) => `Its key reads ${names}, which isn't set in the login shell.`,
+		keyFailed: "Its key command failed.",
+		keyStopped: "The login shell's variables can't be read now.",
+		headerMissing: (header: string, names: string) =>
+			`Header ${header} reads ${names}, which isn't set in the login shell.`,
+		headerFailed: (header: string) => `The command of header ${header} failed.`,
+		keySlow: "Its key took too long.",
+		configStale: "This model's configuration changed meanwhile. Try again.",
+		keySwitched: "Its key changed while the request was made. Try again.",
+		addressChanged: "Sign in again: its address changed.",
+		keyNotEnough: "This provider needs more than a key: sign in in the app.",
+		authHeaderNoKey: "The Bearer header needs a key.",
+		ownersOnly: "Only an owner changes this provider: its key or a header reads a variable or runs a command.",
+		headerReference: "Only an owner sets a variable or a command, under Key.",
+		keyValueLiteral: "A key value reads a variable or runs a command: type a key with Sign in.",
+		changedMeanwhile: "Changed meanwhile: reload.",
+		checkModelId: (model: string) => `The model's id must be ${model}.`,
 	},
 });

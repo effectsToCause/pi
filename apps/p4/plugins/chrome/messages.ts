@@ -1,15 +1,16 @@
-// The chrome's texts (everything that reaches the page is a message): the bar, the app switcher, the View sheet, a
-// title row's Settings, the Plugins chip, the connection, the account menu, the corner button, `/me` and its sign-ins,
-// the page's notes and what a view that throws shows.
+// The chrome's texts: everything that reaches the page is a message.
 
 import { formatTime } from "@earendil-works/p4/v1";
 import { chromePlugin } from "./plugin.ts";
 
-/** How a sign-in's times show: one options object, so Chord keeps one formatter for it per reader's language. */
-const WHEN: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+/**
+ * A sign-in's last use, short enough for a fact on a phone's line: the day and the time, no year. One options object,
+ * so Chord keeps one formatter for it per reader's language.
+ */
+const USED: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
 
-/** A sign-in row's last use, short enough for a phone's row end: the day and the time, no year. */
-const SHORT: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+/** The day a sign-in was made. */
+const DAY: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 
 /** The chrome's messages, by key. */
 export const messages = chromePlugin.messages({
@@ -18,11 +19,11 @@ export const messages = chromePlugin.messages({
 		plugin: "Page frame",
 		home: "Home",
 		apps: "Apps",
+		// The app list (`app-tiles.tsx`): each row's way in, and the search above many apps.
+		launch: "Launch",
+		searchApps: "Search apps",
 		more: "More",
-		view: "View",
 		settings: "Settings",
-		settingsOf: (name: string) => `Settings of ${name}`,
-		thisTab: "This tab",
 		pluginsChanged: (count: number) => (count === 1 ? "1 plugin changed" : `${count} plugins changed`),
 		applyFailed: "Apply failed",
 		restartNeeded: "Restart needed",
@@ -63,40 +64,69 @@ export const messages = chromePlugin.messages({
 		hostFailed: "failed",
 		applyFailedShort: "Failed",
 		changesShort: (count: number) => (count === 1 ? "1 change" : `${count} changes`),
-		connected: "Connected",
 		connecting: "Connecting…",
 		offline: "Offline",
-		account: "Account",
-		signedInAs: (name: string) => `Signed in as ${name}`,
-		me: "Your page",
+		// The account's name (`account.tsx`): the person's name as it shows, then what it opens; the modal route's name
+		// where the person's own is not drawn (the corner's menu and sheet, the modal route's navigation).
+		account: (name: string) => `${name}, your settings`,
+		me: "Your settings",
 		signOut: "Sign out",
 		signOutFailed: "Signing out didn't work. Check the connection and try again.",
-		signOutRefused: "This sign-in can't be ended here: another sign-in provider made it.",
+		signOutRefused: "This browser can't be signed out here: another sign-in provider signed it in.",
 		menu: "Menu",
 		nothingToShow: "Nothing to show here yet.",
 		notFound: "There is nothing at this address.",
 		stopped: "This view stopped with an error.",
 		details: "Details",
-		meHint: "Only you see this page.",
+		// The person's own modal route (`me-modal-route.tsx`): its groups of sections, its sections, the profile's rows, its
+		// ways out.
+		you: "You",
+		yourPreferences: "Your preferences",
+		signInsAndSecurity: "Sign-ins and security",
+		profile: "Profile",
+		name: "Name",
+		role: "Role",
+		member: "Person",
+		groups: "Groups",
+		noGroups: "None",
+		close: "Close",
+		back: "Back",
 		preferences: "Preferences",
+		// The chrome's preferences' groups.
+		appearance: "Appearance",
+		languageAndRegion: "Language and region",
 		theme: "Theme",
 		system: "System",
 		light: "Light",
 		dark: "Dark",
 		language: "Language",
+		textBigger: "Bigger text",
+		textSmaller: "Smaller text",
+		textReset: "Actual text size",
+		// The chrome's commands (`commands.tsx`, `plugins-commands.tsx`) beside the text size's.
+		openMe: "Open your settings",
+		switchApp: "Switch app…",
+		applyPluginChanges: "Apply plugin changes",
+		restartServer: "Restart server",
 		browserLanguage: "Browser language",
 		unavailableLanguage: (locale: string) => `${locale} (not available)`,
 		owner: "Owner",
-		signIns: "Your sign-ins",
-		signInsHint: "Every browser and device signed in as you. End one you no longer use.",
+		// The Sign-ins section (`me-sign-ins.tsx`): its groups, each sign-in's facts, its Sign out and that one's question.
+		signIns: "Sign-ins",
+		signInsHint: "Every browser and device signed in as you.",
 		thisBrowser: "This browser",
+		otherSignIns: "Other sign-ins",
+		noOtherSignIns: "No other browser or device is signed in as you.",
 		aBrowser: "A browser",
-		end: "End",
-		// A sign-in's sheet: its rows' labels and their times.
-		via: "Signed in with",
-		sinceLabel: "Since",
-		lastUsedLabel: "Last used",
-		when: (time: number) => formatTime(time, WHEN),
-		whenShort: (time: number) => formatTime(time, SHORT),
+		lastUsed: (time: number) => `Last used ${formatTime(time, USED)}`,
+		signedIn: (time: number) => `Signed in ${formatTime(time, DAY)}`,
+		signedInWith: (time: number, via: string) => `Signed in ${formatTime(time, DAY)} with ${via}`,
+		signOutOf: (name: string) => `Sign out ${name}`,
+		signOutOfAsk: (name: string) => `Sign out ${name}?`,
+		signOutOfWhat: (time: number) => `Last used ${formatTime(time, USED)}. It has to sign in again.`,
+		signedOut: (name: string) => `Signed out ${name}`,
+		signOutHere: "Sign out of this browser",
+		signOutHereAsk: "Sign out of this browser?",
+		signOutHereWhat: "This browser has to sign in again.",
 	},
 });

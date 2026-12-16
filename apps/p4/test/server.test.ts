@@ -12,8 +12,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, it, mock, type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
-import { createHost, type HostError, type Link, memoryLinkPair } from "@earendil-works/chord";
+import { createHost, type HostError, type Link, memoryLinkPair, openStore, sqliteBackend } from "@earendil-works/chord";
 import { type Context, BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/chord/context";
+import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { contribute, defineFacet, type P4Principal, Session, until, WebScripts } from "@earendil-works/p4/v1";
 import {
 	type HttpRequest,
@@ -26,7 +27,7 @@ import {
 	WorkerRunners,
 	WorkerRunnerWraps,
 } from "@earendil-works/p4/v1/server";
-import { ids, testServer } from "@earendil-works/p4/v1/testing";
+import { ids, testServer, within } from "@earendil-works/p4/v1/testing";
 import { PLUGINS } from "../src/install.ts";
 import { exchange, serverSocket } from "../src/local-socket.ts";
 import { type RunningServer, serverCoreFacet, startWorker, usedRunner } from "../src/server.ts";
@@ -40,13 +41,20 @@ import {
 	scriptPlugin,
 	starting,
 } from "./support.ts";
-import { collected, eventually, within } from "./until.ts";
+import { collected, eventually } from "./until.ts";
 
-/** A host with the base's facet and one plugin per entry of `plugins`, each contributing what its facet does. */
+/**
+ * A host with the base's facet and one plugin per entry of `plugins`, each contributing what its facet does; on a store
+ * in memory, as the base's facet serves the plugins' state (`selection-store.ts`) from one.
+ */
 async function hostWith(t: TestContext, plugins: Readonly<Record<string, ReturnType<typeof defineFacet>>>) {
 	const errors: HostError[] = [];
-	const host = createHost<P4Principal>({ onError: (error) => errors.push(error) });
-	t.after(() => host.close(context));
+	const store = await openStore(sqliteBackend(await openNodeSqliteDatabase(":memory:")), context);
+	const host = createHost<P4Principal>({ store, onError: (error) => errors.push(error) });
+	t.after(async () => {
+		await host.close(context);
+		await store.close(context);
+	});
 	// The base's facet reads nothing of the runtime here.
 	const core = serverCoreFacet({} as ServerRuntime);
 	const facets = Object.entries(plugins).map(([name, facet]) => ({ name, facet }));

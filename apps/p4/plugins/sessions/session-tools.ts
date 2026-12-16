@@ -1,77 +1,80 @@
-// The session's own tools for its agents (`pi__sessions__session`, target §6, §9, §20): `make` makes a session in a
-// workspace where the agents may make one (its own agents wait for a person's message: Send is a people's tick); `read`
-// and `edit` read and change the calling session's settings, in the fields Session defaults have (`model`, `location`,
-// `shared`, `opensWith`: what a session starts with is what it then has), plus its `name` and a `thinking` level alone.
-// `edit` changes only the fields given, each through the method that owns it, as the agents (the session's objects,
-// held as them): the model and the location through the agent thing's `setModel` and `moveLocation` (Configure); the
-// name and what it opens with through its `Workspace`'s `setName` and `setOpensWith` (Rename); shared or Private
-// through `setPrivate` (Share, Admin). The main agent changes the session: its model and location are the session's
-// default for new top-level conversations and the main conversation's own, as a person's pick in the session does; a
-// subagent changes only its own model and location, never the session's other settings. A location is a folder and, by
-// its id or a name exactly one machine of the session has, a machine (left out: the one the conversation works on); it
-// applies from the conversation's next run (the harness pins a run's location at its start). Every tick is checked
-// before the first write; each field is its own commit, the server's checks first (a model the providers don't offer,
-// Work on the machine). A model choice is one value (plugins.md §2's exception): `thinking` alone keeps the model the
-// calling conversation runs on now (Durable's agent), so of two edits at once the last commit wins. Nothing is held
-// beyond the session's objects.
+// The session's own tools for its agents (`pi__sessions__session`, target §6, §9, §20): make, read and edit a session.
+// A made session's agents wait for a person's message: Send is a people's tick. `edit` writes each field through the
+// method that owns it, as the agents. The main agent changes the session (its defaults and the main conversation's
+// own); a subagent changes only its own model and location. Both apply from the conversation's next request or tool
+// call, also in the run that made the edit (the harness reads the location at each call).
+//
+// Every tick is checked before the first write; each field is its own commit, the server's checks first. A model choice
+// is one value (plugins.md §2's exception): `thinking` alone keeps the model the calling conversation runs on now, so
+// of two edits at once the last commit wins. Nothing is held beyond the session's objects.
 
 import {
 	agentTool,
 	bool,
 	type Context,
-	type ConversationKey,
 	type Ctx,
-	conversationKey,
 	forbidden,
 	invalid,
-	type Location,
-	MAIN_CONVERSATION,
-	Machines,
-	type ModelChoice,
-	type ModelId,
-	ModelProviderV1,
-	nul,
 	obj,
 	opt,
 	type P4Principal,
-	type ProviderId,
+	type RegistryValue,
 	SessionId,
 	type Static,
 	sessionOf,
 	str,
-	ThinkingLevel,
-	union,
 	until,
 	type ViewId,
 	WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
+import { type ConversationKey, conversationKey, type ModelChoice, ThinkingLevel } from "@earendil-works/p4/v1/harness";
+import { type ModelId, ModelProviderV2, type ProviderId } from "@earendil-works/p4/v1/providers";
+import { chord, type ToolExecutionApi } from "@earendil-works/p4/v1/worker";
 import {
 	answered,
-	chord,
 	defineTool,
 	type KindToolsDeclaration,
 	MAKER_NOTE,
 	makeWorkspaceAsAgents,
 	type SessionObjects,
-	type ToolExecutionApi,
+	topLevel,
 	WORKSPACE_FROM,
-} from "@earendil-works/p4/v1/worker";
+	type SessionSettings as WorkerSettings,
+} from "@earendil-works/p4/v1/worker/harness";
 import {
 	DefaultsFields,
+	LocationInputOrNull,
 	LocationOrNull,
 	ModelChoiceOrNull,
 	type SessionDefaults,
 	SessionWorkspace,
 	ViewOrNull,
 } from "./contract.ts";
-import { moveWork } from "./move-work.ts";
+import { PlaceInput, placeOf } from "./place.ts";
 
-/** The session kind's tools: `make`, `read`, `edit`. */
-export const SESSION_TOOLS: KindToolsDeclaration = {
-	description: "Sessions: places with an agent of their own; make one in a workspace, read and edit your own.",
-	tools: ({ here, agent }) => [makeSession(here), readSession(here, agent), editSession(here, agent)],
-};
+/** What the session's tools read of the worker's settings: the main conversation the agent thing names. */
+type Followed = RegistryValue<WorkerSettings | undefined | null>;
+
+/** The session kind's tools (`make`, `read`, `edit`), `settings` the worker's (the main conversation's). */
+export function sessionToolsOf(settings: Followed): KindToolsDeclaration {
+	return {
+		description: "Sessions: places with an agent of their own; make one in a workspace, read and edit your own.",
+		tools: ({ here, agent }) => [
+			makeSession(here),
+			readSession(here, agent, settings),
+			editSession(here, agent, settings),
+		],
+	};
+}
+
+/** The main conversation the worker's settings name, once they are known (a worker without them: refused). */
+async function mainOf(settings: Followed, ctx: Ctx<P4Principal>): Promise<ConversationKey> {
+	const known = await until(settings, (value) => value !== undefined, ctx);
+	if (known === null || known === undefined || !known.known)
+		throw invalid("args", "sessions: this worker has no session's settings");
+	return known.main;
+}
 
 /** `make`: a session in a workspace where the agents may make one. */
 function makeSession(here: SessionObjects["here"]) {
@@ -86,7 +89,7 @@ function makeSession(here: SessionObjects["here"]) {
 			workspace: WorkspaceId,
 			name: str({ min: 1, max: 200 }),
 			model: opt(ModelChoiceOrNull),
-			location: opt(LocationOrNull),
+			location: opt(LocationInputOrNull),
 			shared: opt(bool()),
 		}),
 		structuredOutputSchema: obj({ session: SessionId }),
@@ -121,7 +124,7 @@ const MODEL_AND_LOCATION =
 	"session's";
 
 /** `read`: the calling session's settings. */
-function readSession(here: SessionObjects["here"], agent: SessionObjects["agent"]) {
+function readSession(here: SessionObjects["here"], agent: SessionObjects["agent"], settings: Followed) {
 	return defineTool({
 		name: "read",
 		description:
@@ -131,7 +134,13 @@ function readSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 		structuredOutputSchema: SessionSettings,
 		replay: "safe",
 		execute: async (_args, api, context) =>
-			answered(await chord((ctx) => settingsOf(here, agent, conversationKey(api.conversationId), ctx), context)),
+			answered(
+				await chord(
+					async (ctx) =>
+						settingsOf(here, agent, conversationKey(api.conversationId), await mainOf(settings, ctx), ctx),
+					context,
+				),
+			),
 	});
 }
 
@@ -143,6 +152,7 @@ async function settingsOf(
 	here: SessionObjects["here"],
 	agent: SessionObjects["agent"],
 	conversation: ConversationKey,
+	main: ConversationKey,
 	ctx: Ctx<P4Principal>,
 ): Promise<SessionSettings> {
 	// The conversations' own choices are a list, with a value only while followed: followed for this read.
@@ -151,28 +161,19 @@ async function settingsOf(
 	const info = here.info.value;
 	return {
 		name: info.name,
-		model: own(conversation)?.model ?? own(MAIN_CONVERSATION)?.model ?? agent.model.value,
-		location: own(conversation)?.location ?? own(MAIN_CONVERSATION)?.location ?? agent.location.value,
+		model: own(conversation)?.model ?? own(main)?.model ?? agent.model.value,
+		location: own(conversation)?.location ?? own(main)?.location ?? agent.location.value,
 		// The session's own workspace: its agents are present in it.
 		shared: info.present ? !info.private : true,
 		opensWith: info.opensWith?.kind === "view" ? info.opensWith.view : null,
 	};
 }
 
-/**
- * Where `edit` moves to: a full path and, by its id or a name exactly one machine of the session has, a machine (left
- * out: the one the conversation works on); `null`: nowhere. A Session defaults' `location` passes as it is.
- */
-const MoveTo = union([
-	obj({ folder: str({ min: 1, max: 4096, pattern: "^/" }), machine: opt(str({ min: 1, max: 200 })) }),
-	nul(),
-]);
-
 /** What `edit` answers: the settings as written, and when they apply. */
 const Edited = obj({ ...SETTINGS, note: str() });
 
 /** `edit`: the calling session's settings, those given changed, the others kept. */
-function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"]) {
+function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"], settings: Followed) {
 	return defineTool({
 		name: "edit",
 		description:
@@ -182,16 +183,17 @@ function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 			"settings are not yours to change. `location`: `folder`, a full path, and `machine`, a machine's id or a name " +
 			"exactly one machine here has (left out: the one you work on; needs Work there). `model` takes a model's " +
 			`\`provider\` and \`model\` (a mentioned model's, \`<mention type="pi.providers.model" …/>\`, or a row of ` +
-			`${agentTool(ModelProviderV1.name, "models")}) with a \`thinking\` level; \`thinking\` alone changes only ` +
+			`${agentTool(ModelProviderV2.name, "models")}) with a \`thinking\` level; \`thinking\` alone changes only ` +
 			"the level of the model you run on now (a mentioned level's `level`); a model that thinks less uses its " +
 			"nearest level. To change model and level, give both in one call. `name` renames the session; " +
 			"`shared: false` makes it Private (needs Share, Admin). Change only what you were asked to; a mention alone " +
-			"is no request to switch. Model and location apply from your next run (after this answer). Answers the " +
+			"is no request to switch. Model and location apply at once: from your next tool call (later calls of the same " +
+			"script too) and your next request. Answers the " +
 			`settings as written and \`note\`: from when; ${MODEL_AND_LOCATION}.`,
 		parameters: obj({
 			name: opt(str({ min: 1, max: 200 })),
 			...DefaultsFields,
-			location: opt(MoveTo),
+			location: opt(PlaceInput),
 			thinking: opt(ThinkingLevel),
 		}),
 		structuredOutputSchema: Edited,
@@ -203,7 +205,8 @@ function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 					"sessions: edit takes at least one of name, model, thinking, location, shared, opensWith",
 				);
 			const conversation = conversationKey(api.conversationId);
-			if (conversation !== MAIN_CONVERSATION && [name, shared, opensWith].some((field) => field !== undefined))
+			// The session's own fields are the top-level conversations' (the main one, a branch of the session's tree).
+			if ([name, shared, opensWith].some((field) => field !== undefined) && !(await topLevel(api, context)))
 				throw forbidden(
 					"sessions: a subagent changes only its own model and location; the session is your owner's",
 				);
@@ -212,7 +215,14 @@ function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 			const choice =
 				thinking === undefined || chosen === undefined || chosen === null ? chosen : { ...chosen, thinking };
 			const edited = await chord(
-				(ctx) => applyEdit(here, agent, conversation, { name, model: choice, location, shared, opensWith }, ctx),
+				async (ctx) =>
+					applyEdit(
+						here,
+						agent,
+						{ conversation, main: await mainOf(settings, ctx) },
+						{ name, model: choice, location, shared, opensWith },
+						ctx,
+					),
 				context,
 			);
 			return answered(edited);
@@ -237,7 +247,7 @@ type Edit = {
 async function applyEdit(
 	here: SessionObjects["here"],
 	agent: SessionObjects["agent"],
-	conversation: ConversationKey,
+	{ conversation, main }: { readonly conversation: ConversationKey; readonly main: ConversationKey },
 	edit: Edit,
 	ctx: Ctx<P4Principal>,
 ): Promise<Static<typeof Edited>> {
@@ -255,20 +265,20 @@ async function applyEdit(
 		shared === undefined
 			? undefined
 			: (withTicks(here, "share") ?? refuse("make this session shared or Private", "Share (Admin)"));
-	const before = await settingsOf(here, agent, conversation, ctx);
+	const before = await settingsOf(here, agent, conversation, main, ctx);
 	const to =
 		location === undefined
 			? undefined
 			: location === null
 				? NOWHERE
 				: await placeOf(here, location, before.location, ctx);
-	const session = conversation === MAIN_CONVERSATION;
-	// The writes the server checks most come first: a model the providers don't offer, Work on a machine.
-	if (configure !== undefined && model !== undefined) {
-		if (session) await configure.setModel({ model }, ctx);
-		await configure.setModel({ conversation, model }, ctx);
-	}
-	if (configure !== undefined && to !== undefined) await moveWork(configure, conversation, to.location, ctx);
+	// The writes the server checks most come first: a model the providers don't offer, Work on a machine. The main
+	// conversation's model is the session's default too, in the same commit (the store's rule, as for a move).
+	if (configure !== undefined && model !== undefined) await configure.setModel({ conversation, model }, ctx);
+	const moved =
+		configure !== undefined && to !== undefined
+			? await configure.moveLocation({ conversation, location: to.location }, ctx)
+			: undefined;
 	if (rename !== undefined && name !== undefined) await rename.setName({ name }, ctx);
 	if (rename !== undefined && opensWith !== undefined)
 		await rename.setOpensWith({ opensWith: opensWith === null ? null : { kind: "view", view: opensWith } }, ctx);
@@ -276,47 +286,18 @@ async function applyEdit(
 	return {
 		name: name ?? before.name,
 		model: model === undefined ? before.model : model,
-		location: to === undefined ? before.location : to.location,
+		location: moved === undefined ? before.location : moved,
 		shared: shared ?? before.shared,
 		opensWith: opensWith === undefined ? before.opensWith : opensWith,
 		note:
-			to === undefined || to.location === null
-				? "Settings written; a model or location applies from your next run (after this answer)."
-				: `You'll work in ${to.location.folder} on ${to.name} from your next run (after this answer).`,
+			to === undefined || moved === undefined || moved === null
+				? "Settings written; a model or location applies from your next tool call or request."
+				: `You work in ${moved.folder} on ${to.name} from your next tool call or request.`,
 	};
 }
 
 /** Where a conversation moved to nowhere works. */
 const NOWHERE = { location: null, name: "" } as const;
-
-/**
- * The location `to` names, with its machine's name: its machine by id or by a name exactly one machine of the session
- * has, else the one `now` is on; refused (`invalid`) when it names none or several, or none is given and the
- * conversation works nowhere.
- */
-async function placeOf(
-	here: SessionObjects["here"],
-	to: NonNullable<Edit["location"]>,
-	now: Location | null,
-	ctx: Ctx<P4Principal>,
-): Promise<{ readonly location: Location; readonly name: string }> {
-	const rows = (await ctx.get(Machines, { workspace: here.info.value.workspace })).machines.value;
-	const wanted = to.machine ?? now?.machine;
-	if (wanted === undefined)
-		throw invalid("args", "sessions: you work nowhere now: give `location.machine` (an id or a name)");
-	const byId = rows.find((row) => row.machine === wanted);
-	const named = byId === undefined ? rows.filter((row) => row.name === wanted) : [byId];
-	if (named.length !== 1)
-		throw invalid(
-			"args",
-			named.length === 0
-				? `sessions: no machine here is named or has the id "${wanted}"`
-				: `sessions: ${named.length} machines here are named "${wanted}": give its id`,
-		);
-	const { machine, name } = named[0]!;
-	// A full path the schema checked: the server's checks decide the rest (Work there).
-	return { location: { machine, folder: to.folder as Location["folder"] }, name };
-}
 
 /** The choice the calling conversation runs on now (Durable's agent); refused while it has no model. */
 async function runningChoice(api: Pick<ToolExecutionApi, "agent">, context: Context): Promise<ModelChoice> {

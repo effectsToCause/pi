@@ -7,10 +7,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { type Brand, checkValue } from "@earendil-works/p4/v1";
+import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
+import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
 import {
-	type Brand,
 	ConversationKey,
 	conversationKey,
+	drawnInput,
 	type ExpandedMention,
 	INPUT_ENTRY,
 	InputAuthor,
@@ -18,17 +21,13 @@ import {
 	inputDraft,
 	inputMentions,
 	Location,
-	MAIN_CONVERSATION,
 	saidParts,
-	senderText,
-} from "@earendil-works/p4/v1";
-import { checkValue } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
+} from "../contract.ts";
+import { senderText } from "../own.ts";
 
 describe("conversation keys", () => {
 	it("spell Durable's id as decimal text, the main conversation as the root's", () => {
-		assert.equal(MAIN_CONVERSATION, conversationKey(ROOT_CONVERSATION_ID));
+		assert.equal(ROOT_CONVERSATION, conversationKey(ROOT_CONVERSATION_ID));
 		assert.equal(conversationKey(42 as ConversationId), "42");
 		assert.equal(checkValue(ConversationKey, "42"), undefined);
 		assert.notEqual(checkValue(ConversationKey, "042"), undefined);
@@ -55,7 +54,7 @@ describe("locations", () => {
 });
 
 describe("an input's author", () => {
-	it("is a person, another session's agent or a subagent's report, each with its name; nothing else", () => {
+	it("is a person, another session's agent, a subagent's report or an agent of the session, each named; nothing else", () => {
 		assert.equal(checkValue(InputAuthor, { kind: "person", person: "p1", name: "Anna" }), undefined);
 		assert.equal(checkValue(InputAuthor, { kind: "agent", session: "s2", name: "Deploy fix" }), undefined);
 		const report = { kind: "subagent", conversation: "3", name: "reviewer", outcome: "failed" };
@@ -63,6 +62,13 @@ describe("an input's author", () => {
 		assert.notEqual(checkValue(InputAuthor, { kind: "server" }), undefined);
 		assert.notEqual(checkValue(InputAuthor, { kind: "person", person: "p1" }), undefined);
 		assert.notEqual(checkValue(InputAuthor, { ...report, outcome: "asked" }), undefined);
+		assert.equal(checkValue(InputAuthor, { ...report, outcome: "stopped" }), undefined, "a person's Stop");
+		const message = { kind: "conversation", conversation: "1", name: "main" };
+		assert.equal(checkValue(InputAuthor, message), undefined, "the main agent's message to a subagent");
+		assert.notEqual(checkValue(InputAuthor, { ...message, intent: "question" }), undefined, "no intent: a message");
+		const news = { kind: "plugin", plugin: "acme.ci", name: "CI" };
+		assert.equal(checkValue(InputAuthor, news), undefined, "a plugin's code speaking for no person");
+		assert.notEqual(checkValue(InputAuthor, { kind: "plugin", name: "CI" }), undefined, "a plugin names itself");
 	});
 });
 
@@ -80,6 +86,25 @@ describe("an input's draft", () => {
 				entry: { kind: INPUT_ENTRY, data: { author } },
 			},
 			"the draft: the sender block, the text, a pi.harness.input entry",
+		);
+	});
+
+	it("is kept through a Stop but for a person's typed message: nobody could send it again", () => {
+		const person = inputDraft({ kind: "person", person: ids.person("p1"), name: "Anna" }, "hi", []);
+		const report = inputDraft(
+			{ kind: "subagent", conversation: ids.conversation("3"), name: "reviewer", outcome: "answered" },
+			"done",
+			[],
+		);
+		const news = inputDraft({ kind: "plugin", plugin: ids.plugin("acme.ci"), name: "CI" }, "CI passed", []);
+		const send = inputDraft({ kind: "person", person: ids.person("p1"), name: "Anna" }, "{}", [], {
+			kind: "pi.html-widgets.send",
+			data: {},
+		});
+		assert.deepEqual(
+			[person.onAbort, report.onAbort, news.onAbort, send.onAbort],
+			[undefined, "keep", "keep", "keep"],
+			"a person's typed message is theirs to take back; a widget's send has no words to take back",
 		);
 	});
 
@@ -155,6 +180,14 @@ describe("the sender block", () => {
 			senderText({ kind: "subagent", conversation: ids.conversation("3"), name: "reviewer", outcome: "answered" }),
 			'<sender kind="subagent" conversation="3" name="reviewer" outcome="answered"/>',
 		);
+		assert.equal(
+			senderText({ name: "reviewer", conversation: ids.conversation("7"), kind: "conversation" } as InputAuthor),
+			'<sender kind="conversation" conversation="7" name="reviewer"/>',
+		);
+		assert.equal(
+			senderText({ name: "CI", plugin: ids.plugin("acme.ci"), kind: "plugin" } as InputAuthor),
+			'<sender kind="plugin" plugin="acme.ci" name="CI"/>',
+		);
 	});
 
 	it('escapes & " < > in every value: a name cannot close the block or open another', () => {
@@ -175,6 +208,24 @@ describe("reading an input", () => {
 		assert.equal(inputAuthor({ kind: "pi.user" }), undefined);
 		assert.equal(inputAuthor({ kind: "chat.mention", data: { author } }), undefined);
 		assert.equal(inputAuthor(undefined), undefined);
+	});
+
+	it("takes a drawn input apart: the author the harness keeps, the plugin's data; another plugin's entry is none", () => {
+		const author = { kind: "person", person: ids.person("p1"), name: "Anna" } as const;
+		const { content, entry } = inputDraft(author, "<widget-send>{}</widget-send>", [], {
+			kind: "pi.html-widgets.send",
+			data: { page: "pg", json: "{}" },
+		});
+		assert.deepEqual(entry, {
+			kind: "pi.html-widgets.send",
+			data: { harness: "drawn", author, drawn: { page: "pg", json: "{}" } },
+		});
+		assert.deepEqual([inputAuthor(entry), drawnInput(entry)], [author, { author, data: { page: "pg", json: "{}" } }]);
+		assert.deepEqual(saidParts(content, entry), [{ type: "text", text: "<widget-send>{}</widget-send>" }]);
+		// A plugin's own entry with the same fields but no harness mark is no drawn input.
+		const lookalike = { kind: "chat.mention", data: { author, drawn: {} } };
+		assert.deepEqual([inputAuthor(lookalike), drawnInput(lookalike)], [undefined, undefined]);
+		assert.equal(drawnInput(inputDraft(author, "hi", []).entry), undefined, "the harness's own input draws nothing");
 	});
 
 	it("drops the sender block by position: words a person typed that look like one stay theirs", () => {

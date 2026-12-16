@@ -1,15 +1,13 @@
-// The one plugins component every caller in the base uses (the server's load and apply, the runtime's worker scripts,
-// Chord's web surface): Chord's `Plugins`, called through, and seen after each call. Chord replaces its `discovery`
-// with a new object at every discovery (every build discovers again, a first use builds); after each call returns, a
-// new one is turned into `ControlPlugins`' rows, published only when a row changed, so an apply that found the same
-// plugins publishes nothing. No polling: a discovery happens only inside a call, and every call passes here. The page's
-// first set of web scripts tells its failed builds (`PluginFailures.webStarted`). Its base files are the ones whose
-// code changed (`BaseCodeChanges`): each base record is hashed as code too, beside Chord's record and never waited
-// for (a file still being hashed counts as changed), and the files Chord names (the marks' `base`, an apply's
-// `restartNeeded`, `changedBase`) are compared by their code. The marks are one value fed by one watch of Chord's
-// `state` (started by the first follower, stopped at the close), compared again when Chord's list changes and when a
-// record is hashed; a file Chord names already is not published again when its bytes change once more, so a code
-// edit after an edit that changed no code shows at the next apply.
+// The one plugins component every caller in the base uses: Chord's `Plugins`, called through and seen after each call.
+// Chord replaces its `discovery` with a new object at every discovery; a new one becomes `ControlPlugins`' rows,
+// published only when a row changed. No polling: a discovery happens only inside a call, and every call passes here.
+//
+// Base files count as changed only when their code changed: each base record is hashed as code beside Chord's record
+// and never waited for (a file still being hashed counts as changed). The marks are one value fed by one watch of
+// Chord's `state` (started by the first follower, stopped at the close); a file Chord names already is not published
+// again when its bytes change once more, so a code edit after an edit that changed no code shows at the next apply:
+// the apply path compares afresh once per apply (`changedBaseNow`, its record's `restartNeeded`), and the marks take
+// that comparison. Marks that equal those shown are not published again.
 
 import type { Context } from "@earendil-works/chord/context";
 import type {
@@ -68,6 +66,8 @@ export class ObservedPlugins implements Plugins {
 	};
 	/** The marks' last comparison started: only its outcome is set. */
 	#marksSeq = 0;
+	/** The base files' last comparison started: only its outcome is kept as the marks'. */
+	#compareSeq = 0;
 
 	/** Over `inner`; `code` compares the base files' code (a test's own while it holds a record open). */
 	constructor(inner: Plugins, failures: PluginFailures, code = new BaseCodeChanges()) {
@@ -112,17 +112,29 @@ export class ObservedPlugins implements Plugins {
 	async #setMarks(value: FollowedValue<PluginMarks>, marks: PluginMarks): Promise<void> {
 		const seq = ++this.#marksSeq;
 		const shown = await this.#withCodeChanges(marks);
-		if (seq === this.#marksSeq) value.set(shown);
+		if (seq === this.#marksSeq && !sameMarks(value.value, shown)) value.set(shown);
 	}
 
 	/** `marks` with their base files those whose code changed, compared again when the list or the records changed. */
 	async #withCodeChanges(marks: PluginMarks): Promise<PluginMarks> {
 		const last = this.#marksBase;
-		if (marks.base !== last.named || this.#code.records !== last.records) {
-			const records = this.#code.records;
-			this.#marksBase = { named: marks.base, records, changed: await this.#code.changed(marks.base) };
-		}
-		return { ...marks, base: this.#marksBase.changed };
+		const changed =
+			marks.base !== last.named || this.#code.records !== last.records
+				? await this.#compare(marks.base)
+				: last.changed;
+		return { ...marks, base: changed };
+	}
+
+	/**
+	 * Compares the code of `named` (Chord's changed base files) now, kept as the marks' comparison unless a later one
+	 * started meanwhile (a slower earlier one never replaces it).
+	 */
+	async #compare(named: readonly string[]): Promise<string[]> {
+		const seq = ++this.#compareSeq;
+		const records = this.#code.records;
+		const changed = await this.#code.changed(named);
+		if (seq === this.#compareSeq) this.#marksBase = { named, records, changed };
+		return changed;
 	}
 
 	build(names: readonly string[], context: Context): Promise<Built> {
@@ -132,7 +144,7 @@ export class ObservedPlugins implements Plugins {
 	async scripts(kind: string, context: Context): Promise<readonly PluginScript[]> {
 		const scripts = await this.#seenAfter(this.#inner.scripts(kind, context));
 		// The page's first set: later web sets are a rollout's web step, whose report the apply's record has.
-		if (kind === WEB_KIND) this.#failures.webStarted(failedBuilds(scripts));
+		if (kind === WEB_KIND) this.#failures.webStarted(servedPlugins(scripts), failedBuilds(scripts));
 		return scripts;
 	}
 
@@ -160,9 +172,12 @@ export class ObservedPlugins implements Plugins {
 		return this.#seenAfter(this.#inner.rollout(steps, built, context));
 	}
 
-	async apply(steps: readonly RolloutStep[], context: Context): Promise<AppliedChanges> {
-		const applied = await this.#seenAfter(this.#inner.apply(steps, context));
-		return { ...applied, restartNeeded: await this.#code.changed(applied.restartNeeded) };
+	/**
+	 * Chord's apply: its `restartNeeded` is Chord's list, files whose code is the same included; the apply path compares
+	 * their code once per apply (`changedBaseNow`).
+	 */
+	apply(steps: readonly RolloutStep[], context: Context): Promise<AppliedChanges> {
+		return this.#seenAfter(this.#inner.apply(steps, context));
 	}
 
 	installDependencies(name: string, context: Context): Promise<void> {
@@ -178,6 +193,17 @@ export class ObservedPlugins implements Plugins {
 			void this.#marks?.then(({ value, watch }) => this.#setMarks(value, watch.value));
 		});
 		return this.#inner.watchBase(inputs);
+	}
+
+	/**
+	 * The base files whose code a restart would load, as Chord's last scan left its list (an apply's verify), without a
+	 * scan of its own, compared afresh: Chord publishes no new list when a file it names already changes again (a code
+	 * edit after a comment-only one), so the marks would keep an older comparison; they show this one.
+	 */
+	async changedBaseNow(): Promise<string[]> {
+		const changed = await this.#compare(this.#inner.state.value.base);
+		void this.#marks?.then(({ value, watch }) => this.#setMarks(value, watch.value));
+		return changed;
 	}
 
 	async changedBase(context: Context): Promise<readonly string[]> {
@@ -246,9 +272,26 @@ function samePlugin(a: PluginRow, b: PluginRow): boolean {
 	);
 }
 
+/** Whether two marks are the same, field by field. */
+function sameMarks(a: PluginMarks, b: PluginMarks): boolean {
+	return (
+		a.set === b.set && sameNames(a.dirty, b.dirty) && sameNames(a.install, b.install) && sameNames(a.base, b.base)
+	);
+}
+
+/** Whether two lists of names are the same, in the same order. */
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((name, i) => name === b[i]);
+}
+
 /** Whether two problem rows are the same, field by field. */
 function sameProblem(a: ProblemRow, b: ProblemRow): boolean {
 	return a.path === b.path && a.root === b.root && a.error === b.error;
+}
+
+/** The plugins of `scripts` whose build succeeded: those the pages are served. */
+function servedPlugins(scripts: readonly PluginScript[]): string[] {
+	return scripts.flatMap(({ plugin, built }) => (built.kind === "script" ? [plugin.name] : []));
 }
 
 /** The plugins of `scripts` whose build failed, with its errors as the web step reports them. */

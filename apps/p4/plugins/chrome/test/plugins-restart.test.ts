@@ -5,6 +5,7 @@
 // has Restart, which asks first in the one confirm; confirmed, the server answers and restarts (a new server pid), and
 // the page comes back on the new base: reloaded (the page's base changed), the row gone. Phone (400 px) and desktop
 // (1300 px), with screenshots of the row and the confirm. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -12,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { BROWSER_SKIP, Browser, type Viewport } from "@earendil-works/p4/v1/testing";
-import { askServer } from "../../../src/local-socket.ts";
 import { type CopiedApp, copyApp } from "../../../test/copied.ts";
+import { askServer } from "../../../test/local-socket.ts";
 import { supervisedPi } from "../../../test/supervised.ts";
 import { homeEnv, launch } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
@@ -89,7 +90,7 @@ async function ownersPage(
 	const url = new URL(link, origin);
 	await browser.size(viewport);
 	await browser.open(`${origin}${url.pathname}${url.search}${url.hash}`);
-	await browser.wait(present("[data-account-menu], [data-account-sheet], [data-place]"));
+	await browser.wait(present("[data-account], [data-place]"));
 	await browser.open(`${origin}${PLUGINS_PAGE}`);
 	await browser.wait(present("[data-chrome-plugins]"));
 	return browser;
