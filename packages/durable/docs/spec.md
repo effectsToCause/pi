@@ -3642,6 +3642,8 @@ interface HookApi extends DocumentReader {
   readonly conversationId: ConversationId;
   /** The current `HarnessOptions.models`, read at each access. */
   readonly models: Models;
+  /** As `TaskRuntime.agent()` (section 5.1): the conversation's agent as the asking task's phase resolved it. */
+  agent(context: Context): Promise<Agent>;
   memo<T extends JsonValue>(name: string, context: Context): Promise<T | undefined>;
   memo<T extends JsonValue>(name: string, candidate: T, context: Context): Promise<T>;
   /** As `TaskRuntime.readSignal()` (section 5.7), in the asking task. */
@@ -4189,7 +4191,11 @@ may change. A tool says what such a list should keep by declaring
 `prepareArguments`, validation, and `beforeTool`, as the intent stores them,
 whatever `execute` or `cancel` later does to the object it gets; a park of such
 a tool stores that copy, so the woken run gets it too), such as the path a file
-tool acts on; `write` and `edit` declare `{ path }`. It must be pure
+tool acts on; `write` and `edit` declare `{ path }`. For a call that completed
+without error it also gets the call's outcome, `subject(args, outcome)` with
+`outcome` its result's `structuredOutput` and `details` (`ToolOutcome`), so a
+subject can name what the call made, which no argument names (a terminal it
+opened); any other ending gets none and keeps the recorded intent alone. It must be pure
 and fast. It is called outside the result commit when a nested call that reached
 intent settles, whatever its ending (done, an error result, a throw, an invalid
 park, interrupted, cut off `restartLimit` times, aborted while running or
@@ -5171,6 +5177,15 @@ directory of the environment that the run creates once and records in its run
 document (`outputDir`) before writing to it, under fixed names (`output.txt`,
 `image-<n>.<ext>`): a rerun after a crash overwrites them instead of adding new
 ones.
+
+The extension's `afterTool` hook says where a tool only scripts reach is: a
+model-issued call (no `parent`) that fails `tool_unavailable` while the agent
+offers `codemode` and not the called tool, which is among its `callable` tools,
+gets the diagnostic "Tool X is not available as a direct tool call: call it from a
+codemode script, as `await tools.X(args)`". Models make such calls, since the
+`codemode` section names those tools. Nested calls, internal tools
+(`pi.codemode.*`), and a tool the next request offers (installed during the run)
+keep their message.
 
 With `models` (default on), scripts get the model catalog
 (`models.getModelsOfType`, `getAvailableOfType`, `getModelOfType`; journaled
